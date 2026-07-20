@@ -53,10 +53,10 @@ function encodePNG(w, h, rgba){
 
 /* ---------- drawing ---------- */
 const clamp01 = v => Math.max(0, Math.min(1, v));
-const AMBER = [1.0, 0.70, 0.235];
-const AMBER_D = [0.62, 0.38, 0.10];
-const BG = [0.043, 0.035, 0.024];
-const BG_HI = [0.105, 0.09, 0.065];
+const AMBER = [0.949, 0.957, 0.965];      // C.A.T. phosphor white
+const AMBER_D = [0.44, 0.47, 0.50];
+const BG = [0.043, 0.047, 0.051];
+const BG_HI = [0.117, 0.128, 0.141];
 
 function sdRoundRect(px, py, cx, cy, hw, hh, r){
   const qx = Math.abs(px - cx) - (hw - r);

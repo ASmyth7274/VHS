@@ -1,7 +1,7 @@
 {
-  "name": "CAT-9 Portable Video Unit",
-  "short_name": "CAT-9",
-  "description": "A VHS camcorder emulated end to end in software — FM luma, colour-under chroma, tape wear and all.",
+  "name": "C.A.T. MK9 Portable Video Unit",
+  "short_name": "C.A.T.",
+  "description": "A VHS camcorder simulated as a signal chain: photons to charge to composite video to FM on tape and back.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

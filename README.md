@@ -1,131 +1,193 @@
-# CAT-9 — Portable Video Unit
+# C.A.T. MK9 — Portable Video Unit
 
-A PWA that emulates a VHS camcorder end to end: the camera feed is pushed
-through a software model of the recording chain — FM luma, colour-under
-chroma, tape wear, servo faults — and displayed on a simulated CRT
-viewfinder with a retro-future character generator over the top.
+A PWA that does not apply a VHS *look*. It simulates the machine.
+
+The iPhone camera is treated as the light falling on a camera tube. That light
+becomes charge, the charge is scanned out by a beam into a one-dimensional
+composite video signal complete with sync pulses and a colour burst, the signal
+is pre-emphasised and used to frequency-modulate a carrier, the carrier is
+written to and read back off a magnetic tape, demodulated, and handed to a
+television that has to find the sync for itself before it can draw anything.
+
+Every artefact you see is a consequence of that chain rather than a drawing of
+one. There is no "dropout shader" and no "tracking warp". Tape damage removes RF
+from the carrier and the limiter turns what's left into noise. Timing error
+displaces the sync pulse and the receiver draws the line where it thinks it
+found it. Colour smears sideways because the colour-under bandwidth genuinely
+only carries about 500 kHz.
 
 ## Running it on the iPhone
 
 iOS will not give a web page the camera, a service worker, or Add-to-Home-Screen
-on a plain-`http` LAN origin, so the dev server runs HTTPS with a self-signed
-certificate.
+over plain `http` on a LAN address, so the dev server runs HTTPS with a
+self-signed certificate.
 
 ```
 node serve.js
 ```
 
-Then on the phone (same Wi-Fi):
+On the phone, same Wi-Fi:
 
 1. Open **https://192.168.0.10:8443**
-2. Safari warns about the certificate → **Show Details → visit this website → Visit Website**
-3. Tap **Insert tape & power on** and allow camera access
-4. Share → **Add to Home Screen** to install it
+2. Safari warns about the certificate → **Show Details → visit this website**
+3. **Load cassette & power on**, allow camera access
+4. Share → **Add to Home Screen**
 
-The certificate is generated on first run into `.certs/` and covers `localhost`
-plus every LAN IP the machine has. If your IP changes, delete `.certs/` and
-restart to regenerate.
+The certificate is generated into `.certs/` on first run and covers `localhost`
+plus every LAN IP the machine has. Delete `.certs/` and restart if your IP moves.
+`http://localhost:8080` also serves, for desktop work.
 
-`http://localhost:8080` also runs, for desktop testing only — the camera works
-there because `localhost` counts as a secure origin.
+**Requires WebGL2 with `EXT_color_buffer_float`.** The signal is carried in float
+render targets; there is no 8-bit fallback, and the unit says so rather than
+pretending.
 
-### If Safari refuses to register the service worker
-A manually-accepted self-signed cert is enough for the camera but WebKit is
-occasionally stricter about service workers. The app runs fine without one; you
-just lose offline capability. To get a fully trusted origin, either install the
-generated `.certs/cert.pem` as a trusted root profile on the phone
-(Settings → General → VPN & Device Management, then Settings → General → About →
-Certificate Trust Settings), or host the folder on any static HTTPS host.
+## The chain
 
-## The signal chain
+`signal.js` holds the stages, `chain.js` runs them in order. One field of video
+goes through the whole thing per tick, at the system's real field rate.
 
-Four GPU passes in `shaders.js`, in the order the real hardware does it.
+The signal buffer is **1536 samples × 313 lines** for PAL. That is not an
+arbitrary raster: PAL's line rate is exactly 15625 Hz, so sampling at 24.000 MHz
+gives exactly 1536 samples per 64 µs line. NTSC uses 1524 samples at 23.979 MHz,
+chosen to keep `fsc/fH` at exactly 227.5 so the four-field sequence closes
+properly.
 
-**SOURCE** — cover-fits the camera into the tape raster, mirrors the front
-camera, and adds the optical softness of a tube camera head.
+**1. Sensor.** Camera frames are linearised out of sRGB into light. The target
+retains charge between reads, more in red than in blue and more where it is
+already bright, which is where tube smear and coloured comet tails come from.
+Charge above saturation spills into neighbours: blooming.
 
-**TAPE** — where the VHS actually happens:
+**2. Scan and encode.** Each output sample is a different instant. The line and
+sample index give a time, the time gives a position on the target, and the two
+most recent target states are interpolated by how far down the field the beam
+has got — so movement shears across the field the way a 20 ms scan makes it.
+Luma goes out as a voltage; U and V are band-limited and quadrature-modulated
+onto the subcarrier with PAL's line-alternating V axis. Sync pulses, broad
+field-sync pulses and a ten-cycle colour burst are inserted at their real
+positions in the line.
 
-- *Vertical resolution* is quantised to the field the tape resolves (240/288/480
-  lines), with the field offset alternating each frame.
-- *Time-base error* displaces every scanline horizontally — a per-line random
-  component plus two slow sine terms, which is what makes the verticals wobble.
-- *Luma* is band-limited by a gaussian to roughly 3 MHz (~240 lines of horizontal
-  detail), then run through an unsharp mask to reproduce the edge-enhancement
-  halos every VCR added, plus an asymmetric echo trailing hard edges.
-- *Chroma* uses the real colour-under model: heterodyned down to 629 kHz, so it
-  gets a 17-tap horizontal filter (roughly 40 lines of colour resolution), a
-  delay against luma, and a 2H comb filter averaging it with the line above.
-  Colour smears sideways out of objects — the signature VHS tell.
-- *FM noise* is level-dependent, so the blacks hiss hardest, and chroma noise is
-  coarser and blotchier than luma noise.
-- *Dropouts* are per-line: oxide shed from the tape gives bright horizontal
-  dashes with a dark leading lip and dead colour.
-- *Head switching* tears the bottom few lines where the heads swap.
-- *Head clog* and *tape crease* are positioned bands that tear geometry.
+**3. Pre-emphasis.** HF shelf plus the non-linear dark/white clip that stops the
+boosted overshoot over-deviating the carrier. The clip is why de-emphasis later
+cannot undo the boost cleanly, and that residue is the bright outline along
+every hard edge on a VHS tape.
 
-Bandwidth is expressed in cycles-per-picture-width rather than texels, so the
-look is identical whatever raster the phone allocates.
+**4. Phase integral.** Frequency has to be integrated before anything can be
+modulated. Hillis-Steele inclusive scan along each line, 11 passes. Only the
+deviation term accumulates; the carrier term stays analytic so float32 never has
+to hold a large phase.
 
-**DEGRADE** — the magnetic side:
+**5. Modulator, heads, tape.** The carrier is generated from the accumulated
+phase and put through what the magnetics do: a bandpass with a rising
+differentiating slope and gap loss at the top, particle noise, azimuth-rejected
+crosstalk from the neighbouring track, and envelope loss where the oxide has
+shed. The transport's timing error is applied *here*, by reading the tape at a
+fractional sample offset — which displaces sync, picture and burst together.
 
-- *Generation loss* feeds the previous frame back with three offset taps,
-  desaturated, so each "dub" smears further and loses colour before luma.
-- *Tape wear* is fbm noise scrolling with the reel, eating chroma first, then
-  luma, and burning in fine horizontal scratches. It compounds with runtime —
-  leave the unit running and the tape genuinely gets worse.
-- *Dot crawl* adds composite cross-luminance on vertical colour edges.
-- Chroma-dropout and AGC-pump events.
+**6. Limiter and discriminator.** The limiter normalises to unit amplitude,
+discarding amplitude entirely. A delay-line discriminator multiplies the carrier
+by itself delayed one sample; low-passed that gives `cos(2πf/fs)`, and `acos`
+inverts the modulator exactly. Because amplitude is gone, a dropout does not go
+dark — there is only noise left to normalise, and it comes up full scale.
 
-**CRT** — curvature, scanlines, an aperture grille sized in CSS pixels (sizing
-it in device pixels turns a retina panel into a moiré screen door), phosphor
-bloom, interlace shimmer, vignette, glass sheen, dust and grain.
+**7. De-emphasis and dropout compensation.** The inverse shelf, plus the 1H
+delay line that substitutes the previous line where the RF envelope collapsed.
 
-## Faults
+**8. Colour under.** Chroma never sees the modulator. It is heterodyned down to
+627 kHz, band-limited to about ±500 kHz — roughly 40 lines of colour resolution
+against 240 for luma — recorded direct, and heterodyned back up. The local
+oscillator carries the transport's timing error, so speed instability lands on
+subcarrier phase.
 
-A scheduler in `app.js` fires random faults, each on its own mean interval,
-scaled by the **Fault rate** control and by how worn the tape is:
+**9. Composite out.** Luma and chroma are summed onto one wire, through the
+machine's own chroma output bandpass. Cross-colour and dot crawl follow from the
+sum, not from a pattern.
 
-| Fault | What it does |
-|---|---|
-| Servo unlock | Tracking bursts — the picture tears into noise bands |
-| V-hold loss | Picture rolls vertically |
-| Chroma circuit fail | Colour drops out entirely for a beat |
-| Head clog | A band of white noise parks across the picture |
-| Tape stutter | Transport freezes a frame, jitter spikes |
-| Tape crease | A fold sweeps up the frame, tearing geometry |
-| Dropout burst | Oxide shedding intensifies |
-| AGC hunt | Exposure pumps |
-| Warning flash | `TAPE FAULT` / `RF LOW` / `DEW` over the picture |
+**10. Sync separator.** The receiver slices below blanking and hunts for the
+edge. An AFC flywheel smooths the correction, which is why the picture bends
+rather than every line jumping independently.
 
-Each one also corrupts the character generator and triggers a matching sound.
-All are firable by hand from Menu → Faults.
+**11. Decoder.** Notch or comb Y/C separation, quadrature demodulation against a
+subcarrier regenerated from the burst, then the PAL delay line. Because V is
+transmitted with alternating sign, phase error rotates adjacent lines in
+opposite directions and cancels in the sum — a saturation error instead of a hue
+error. Detune the delay line and the cancellation fails on alternate lines:
+Hanover bars.
+
+**12. CRT.** The beam lands where the sync separator said the line starts. Only
+the current field is painted; everything else is phosphor still glowing from the
+last one, so interlace flicker and line twitter are real rather than drawn.
+
+### Does it actually work?
+
+`E-E BYPASS` is the machine's electronics-to-electronics mode — the signal goes
+through everything except the tape. With the PAL comb decoder, a flat colour bar
+comes back out at **0.549–0.554** where it went in at 0.552. That 0.5% ripple is
+the whole encode/modulate/demodulate/decode round trip, and it is the reason to
+believe the degradation in the other presets is coming from the tape and not
+from a bug.
+
+Switch that same setup to the notch decoder and the bar spreads to 0.35–0.749.
+That is genuine cross-luminance, and it is what a notch decoder does.
+
+`CHAIN.probe(stage, line, x0, count)` reads any stage's waveform back out —
+`sig`, `pre`, `rf`, `dem`, `lum`, `chr`, `cmp`, `yuv`, `sensorA`. Debugging a
+signal chain means looking at the signal.
+
+## The C.A.T.
+
+Modelled on the Cosmonaut Assistance Tool from Lunar Software's *Routine* — the
+handheld the game describes as a cross between a VHS camera and a radar speed
+gun, bulky 1980s hardware that happens to be on the moon. Square screen,
+monochrome white character generator, everything diegetic. The **UV** button is
+the Ultraview module: the tube swaps for a UV-sensitive one, the picture goes
+purple monochrome and short-wavelength returns come back bright.
+
+The character generator is inserted in the viewfinder, downstream of the tape,
+so it stays sharp while the picture does not — but it is drawn onto the same
+phosphor, so the CRT stage scans and bends it too.
 
 ## Controls
 
-**REC** starts a recording (MP4 on Safari, WebM elsewhere) captured off the
-final canvas with the tape audio mixed in; stopping opens the iOS share sheet.
-**STILL** grabs a PNG. **CAM** flips front/rear. **TRACK** runs an auto-tracking
-sweep that hunts, overshoots and settles. **MENU** opens the service menu —
-tape stock presets, every parameter of the chain, and the fault triggers.
+**REC** records off the final canvas (MP4 on Safari, WebM elsewhere) with the
+tape audio mixed in. **FRAME** grabs a PNG. **CAM** flips front/rear. **UV**
+toggles Ultraview. **TRK** is a real tracking control — it moves the head off
+the centre of the track, and everything downstream reacts. **SERVICE** opens the
+full parameter set, grouped as a service manual would group it: camera head,
+record chain, bandwidth, transport, receiver, monitor.
 
-Tape stocks: `FRESH E-180`, `SP PLAYED`, `EP WORN`, `3rd GEN DUB`, `DECAYED`,
-`CAT-9 ARCHIVE`.
+Tape stocks: `NEW STOCK`, `SP PLAYED`, `LP WORN`, `ARCHIVE 82`, `BAD SPLICE`,
+`E-E BYPASS`.
 
-Settings persist to localStorage. `window.__cat` exposes `{S, P, FAULTS,
-applyPreset, info}` for debugging.
+Faults perturb physical quantities and let the chain decide what that looks
+like — servo unlock, field sync loss, chroma circuit failure, head clog, oxide
+shed, tape damage, transport stall, AGC hunt, burst phase error. All firable by
+hand from the service menu.
+
+## Honest limits
+
+- The tape is modelled at the level of its transfer function and noise, not as
+  magnetic domains. There is no hysteresis or Preisach model.
+- The head channel is a windowed-sinc FIR fitted to the shape of the real
+  response (rising slope, gap loss), not a derivation from head geometry.
+- Vertical sync is simplified: broad and equalising pulses are present and
+  removing them genuinely breaks the field lock, but the full 625-line
+  equalising sequence is not reproduced line for line.
+- Luma and chroma are recorded to one track rather than modelling the helical
+  scan's two heads as separate physical paths; head switching is applied as an
+  envelope and timing discontinuity at the field boundary.
 
 ## Files
 
 ```
 index.html      shell, chassis CSS, service menu
-shaders.js      the five GLSL passes
-osd.js          character generator (2D canvas -> texture)
-app.js          transport, fault scheduler, audio, capture, UI
+signal.js       the stages, as GLSL, with the system constants
+chain.js        buffers, filter design, stage order, probe
+osd.js          character generator
+app.js          transport, faults, audio, capture, panel
 sw.js           network-first service worker
 serve.js        HTTPS dev server + cert generation
-tools/gen-icons.js   procedural PWA icons
+tools/gen-icons.js
 ```
 
-Bump `APP_VER` in `app.js` and `CACHE` in `sw.js` together on every change —
-the phone will otherwise happily run a cached build and look unfixed.
+Bump `APP_VER` in `app.js` and `CACHE` in `sw.js` together on every change, or
+the phone will run a cached build and look unfixed.

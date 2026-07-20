@@ -1,384 +1,257 @@
-/* CAT-9 PORTABLE VIDEO UNIT — application core
-   ------------------------------------------------------------------
-   Signal path:  camera/test bars -> SOURCE -> TAPE -> DEGRADE -> CRT
-   Everything the tape does to the picture happens on the GPU; this file
-   owns the transport, the fault scheduler, the audio and the shell UI.
-*/
-const APP_VER = '1.0.6';
+/* ============================================================================
+   CAT-9 — Cosmonaut Assistance Tool, portable video unit.
 
-/* ==================================================================
-   PARAMETERS
-   ================================================================== */
+   This file owns the machine, not the picture: the transport, the servo, the
+   fault behaviour, the audio and the panel. Everything the picture actually is
+   happens in signal.js / chain.js.
+   ============================================================================ */
+const APP_VER = '2.0.2';
+
+/* ---------------------------------------------------------------------------
+   Parameters. These are properties of the hardware, not of a look — the units
+   are microseconds, megahertz and fractions of a scanline.
+   --------------------------------------------------------------------------- */
 const DEFAULTS = {
-  lumaBw: 0.34, chromaBw: 0.16, chromaDly: 0.45, sharp: 0.55,
-  noise: 0.30, sat: 0.92, level: 0.50,
-  jitter: 0.35, headsw: 0.55, dropout: 0.28, gen: 0.22, wear: 0.30,
-  tracking: 0.0, dotcrawl: 0.45,
-  scan: 0.55, mask: 0.40, bloom: 0.45, curve: 0.30, vig: 0.55,
-  faults: 0.45, lens: 0.35, fieldLines: 240
+  /* camera head */
+  gain: 1.05, lag: 0.30, sensorBloom: 0.55, dark: 0.30, focus: 1.10, gammaEnc: 0.45,
+  /* encoder */
+  encChromaLP: 7.0, setup: 0.02,
+  /* record chain */
+  preemph: 0.55, emphClip: 0.22,
+  headLo: 0.50, headHi: 0.50,
+  tapeNoise: 0.32, contact: 0.88, azimuth: 0.90, limiter: 1.0,
+  deemph: 0.55, doc: 1, fmNoise: 0.35,
+  chromaBW: 0.50, chromaNoise: 0.30, chromaOut: 1.0, lumaBW: 0.42,
+  /* transport */
+  wow: 0.30, flutter: 0.35, jitterAmt: 0.30, headSwitch: 0.75,
+  /* receiver */
+  comb: 0.0, chromaGain: 1.0, decodeBW: 0.45, hue: 0.0, delayLine: 0.92, flywheel: 0.72,
+  /* display */
+  persist: 0.60, beam: 0.85, bright: 1.05, contrast: 1.05, gammaDisp: 0.90,
+  curve: 0.20, mask: 0.35, scan: 0.45, bloom: 0.40, vig: 0.45,
+  /* behaviour */
+  faults: 0.45
 };
 
 const PRESETS = {
-  'FRESH E-180': { lumaBw:.55, chromaBw:.30, chromaDly:.30, sharp:.45, noise:.14, sat:1.0, level:.52,
-                   jitter:.16, headsw:.35, dropout:.08, gen:.05, wear:.05, dotcrawl:.30, faults:.18,
-                   scan:.45, mask:.35, bloom:.38, curve:.26, vig:.45, lens:.25, fieldLines:480 },
-  'SP PLAYED':   { ...DEFAULTS },
-  'EP WORN':     { lumaBw:.18, chromaBw:.08, chromaDly:.60, sharp:.35, noise:.48, sat:.78, level:.44,
-                   jitter:.55, headsw:.75, dropout:.52, gen:.40, wear:.60, dotcrawl:.55, faults:.65,
-                   scan:.62, mask:.45, bloom:.52, curve:.34, vig:.62, lens:.48, fieldLines:240 },
-  '3rd GEN DUB': { lumaBw:.20, chromaBw:.07, chromaDly:.70, sharp:.80, noise:.42, sat:.62, level:.58,
-                   jitter:.45, headsw:.60, dropout:.40, gen:.85, wear:.45, dotcrawl:.70, faults:.55,
-                   scan:.58, mask:.42, bloom:.58, curve:.32, vig:.58, lens:.40, fieldLines:240 },
-  'DECAYED':     { lumaBw:.12, chromaBw:.05, chromaDly:.85, sharp:.30, noise:.72, sat:.50, level:.40,
-                   jitter:.80, headsw:.90, dropout:.85, gen:.60, wear:.88, dotcrawl:.60, faults:.90,
-                   scan:.68, mask:.50, bloom:.60, curve:.38, vig:.70, lens:.55, fieldLines:240 },
-  'CAT-9 ARCHIVE': { lumaBw:.22, chromaBw:.06, chromaDly:.55, sharp:.72, noise:.38, sat:.55, level:.46,
-                   jitter:.42, headsw:.70, dropout:.45, gen:.50, wear:.55, dotcrawl:.50, faults:.75,
-                   scan:.70, mask:.55, bloom:.70, curve:.40, vig:.72, lens:.45, fieldLines:240 }
+  'NEW STOCK': { tapeNoise:.16, fmNoise:.16, chromaNoise:.12, contact:.97, azimuth:.96,
+                 wow:.12, flutter:.14, jitterAmt:.10, headSwitch:.45, lag:.18, dark:.15,
+                 lumaBW:.62, chromaBW:.68, decodeBW:.55, faults:.14, persist:.5, scan:.4 },
+  'SP PLAYED':  { ...DEFAULTS },
+  'LP WORN':    { tapeNoise:.52, fmNoise:.52, chromaNoise:.48, contact:.72, azimuth:.80,
+                  wow:.48, flutter:.55, jitterAmt:.48, headSwitch:.85, lag:.42, dark:.45,
+                  lumaBW:.26, chromaBW:.30, decodeBW:.35, preemph:.68, faults:.62,
+                  persist:.66, scan:.55, delayLine:.84 },
+  'ARCHIVE 82': { tapeNoise:.62, fmNoise:.60, chromaNoise:.58, contact:.60, azimuth:.70,
+                  wow:.62, flutter:.68, jitterAmt:.62, headSwitch:.92, lag:.50, dark:.55,
+                  lumaBW:.20, chromaBW:.22, decodeBW:.30, preemph:.75, emphClip:.30,
+                  faults:.82, persist:.72, scan:.6, delayLine:.72, curve:.26, vig:.58 },
+  'BAD SPLICE': { tapeNoise:.75, fmNoise:.72, chromaNoise:.70, contact:.42, azimuth:.55,
+                  wow:.85, flutter:.88, jitterAmt:.85, headSwitch:1.0, lag:.55, dark:.62,
+                  lumaBW:.16, chromaBW:.16, decodeBW:.26, faults:1.0, delayLine:.55,
+                  flywheel:.5, persist:.75, scan:.62, curve:.3, vig:.66 },
+  'E-E BYPASS': { tapeNoise:.0, fmNoise:.0, chromaNoise:.0, contact:1.0, azimuth:1.0,
+                  wow:.0, flutter:.0, jitterAmt:.0, headSwitch:.0, lag:.10, dark:.05,
+                  lumaBW:1.0, chromaBW:1.0, decodeBW:.7, preemph:.0, deemph:.0,
+                  faults:.0, persist:.35, scan:.3, curve:.12, mask:.2, bloom:.25, vig:.25 }
 };
 
 const P = { ...DEFAULTS };
 
-/* ==================================================================
-   RUNTIME STATE
-   ================================================================== */
+/* ---------------------------------------------------------------------------
+   Machine state
+   --------------------------------------------------------------------------- */
 const S = {
-  booted: false,
-  source: 'cam',            // 'cam' | 'bars'
-  facing: 'environment',
-  recording: false,
-  mode: 'STANDBY',
-  tcSec: 0,
-  counter: 0,
-  runtime: 0,               // seconds of transport motion -> reel degradation
-  battery: 0.92,
-  signal: 0.85,
-  showTracking: 0,
-  glitch: 0,
-  warn: 0, warnText: '',
-  messages: [],
-  osdOn: true,
-  audioOn: false,
-  tapeName: 'E-180',
-  speed: 'SP',
-  preset: 'SP PLAYED',
-  // live fault channels
-  roll: 0, rollVel: 0,
-  trkBurst: 0,
-  chromaKill: 0,
-  clog: 0, clogY: 0.5,
-  crease: 0, creaseY: 0.5,
-  agc: 1,
-  dropoutBoost: 0,
-  jitterBoost: 0,
-  freeze: false,
-  wearScroll: 0,
-  bright: 1
+  booted: false, source: 'cam', facing: 'environment',
+  recording: false, mode: 'STANDBY',
+  tcSec: 0, counter: 0, runtime: 0, battery: 0.93,
+  system: 'PAL',
+  osdOn: true, audioOn: false, ultraviolet: 0,
+  preset: 'SP PLAYED', tapeName: 'E-180', speed: 'SP',
+  showTracking: 0, tracking: 0,
+  messages: [], warn: 0, warnText: '',
+  /* live physical channels */
+  field: 0, fieldIdx: 0, transportPhase: 0, wearScroll: 0,
+  roll: 0, rollVel: 0, vsyncOK: 1,
+  dropout: 0.12, wear: 0.10, clog: 0, clogY: 0.5,
+  chromaLevel: 1, hueErr: 0, agc: 1, flash: 1,
+  trkBurst: 0, jitterBoost: 0, dropoutBoost: 0, wearBoost: 0,
+  freeze: false, signal: 0.9, glitch: 0,
+  fps: 0, fieldMs: 0
 };
 
-/* ==================================================================
-   GL BOOTSTRAP
-   ================================================================== */
-let gl, canvas, PR = {}, FB = {}, quadVao;
-let srcTex, osdTex, osdCanvas, osdCtx;
-let procW = 0, procH = 0;
-let barsCanvas, barsCtx;
+let jitter = null;
+let camTex = null;
+let sys = null;
+
+/* ---------------------------------------------------------------------------
+   Source
+   --------------------------------------------------------------------------- */
 const video = document.getElementById('vid');
-
-function compile(type, src){
-  const s = gl.createShader(type);
-  gl.shaderSource(s, src);
-  gl.compileShader(s);
-  if(!gl.getShaderParameter(s, gl.COMPILE_STATUS)){
-    const log = gl.getShaderInfoLog(s);
-    console.error('shader compile failed:\n' + log);
-    throw new Error('shader: ' + log);
-  }
-  return s;
-}
-
-function program(fsSrc, name){
-  const p = gl.createProgram();
-  gl.attachShader(p, compile(gl.VERTEX_SHADER, SH.VERT));
-  gl.attachShader(p, compile(gl.FRAGMENT_SHADER, fsSrc));
-  gl.bindAttribLocation(p, 0, 'a_pos');
-  gl.linkProgram(p);
-  if(!gl.getProgramParameter(p, gl.LINK_STATUS)){
-    throw new Error(name + ' link: ' + gl.getProgramInfoLog(p));
-  }
-  return { p, u: {}, name };
-}
-
-function U(pr, n){
-  if(!(n in pr.u)) pr.u[n] = gl.getUniformLocation(pr.p, n);
-  return pr.u[n];
-}
-function use(pr){ gl.useProgram(pr.p); return pr; }
-function f1(pr, n, v){ gl.uniform1f(U(pr, n), v); }
-function f2(pr, n, a, b){ gl.uniform2f(U(pr, n), a, b); }
-function tex(pr, n, t, unit){
-  gl.activeTexture(gl.TEXTURE0 + unit);
-  gl.bindTexture(gl.TEXTURE_2D, t);
-  gl.uniform1i(U(pr, n), unit);
-}
-
-function makeTex(w, h, filter){
-  const t = gl.createTexture();
-  gl.bindTexture(gl.TEXTURE_2D, t);
-  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter || gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter || gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-  return t;
-}
-
-function makeFbo(w, h){
-  const t = makeTex(w, h);
-  const fb = gl.createFramebuffer();
-  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-  return { fb, tex: t, w, h };
-}
-
-function bind(target){
-  if(target){
-    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb);
-    gl.viewport(0, 0, target.w, target.h);
-  } else {
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, canvas.width, canvas.height);
-  }
-}
-const drawQuad = () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-
-function initGL(){
-  canvas = document.getElementById('gl');
-  gl = canvas.getContext('webgl2', {
-    alpha: false, antialias: false, depth: false, stencil: false,
-    preserveDrawingBuffer: true, powerPreference: 'high-performance'
-  });
-  if(!gl) throw new Error('WebGL2 unavailable');
-
-  quadVao = gl.createVertexArray();
-  gl.bindVertexArray(quadVao);
-  const buf = gl.createBuffer();
-  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
-  gl.enableVertexAttribArray(0);
-  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-
-  PR.source  = program(SH.SOURCE,  'source');
-  PR.tape    = program(SH.TAPE,    'tape');
-  PR.degrade = program(SH.DEGRADE, 'degrade');
-  PR.blur    = program(SH.BLUR,    'blur');
-  PR.thresh  = program(SH.THRESH,  'thresh');
-  PR.crt     = program(SH.CRT,     'crt');
-  PR.blit    = program(SH.BLIT,    'blit');
-
-  srcTex = makeTex(2, 2);
-  osdTex = makeTex(2, 2);
-
-  osdCanvas = document.createElement('canvas');
-  barsCanvas = document.createElement('canvas');
-  barsCanvas.width = 640; barsCanvas.height = 480;
-  barsCtx = barsCanvas.getContext('2d');
-}
-
-/* Processing raster: the vertical line count is the tape's, the width is
-   oversampled so the band-limiting comes from the filters rather than from
-   the texture grid. */
-function allocRaster(){
-  const vp = document.getElementById('viewport').getBoundingClientRect();
-  const aspect = Math.max(0.35, Math.min(3.5, vp.width / Math.max(1, vp.height)));
-  const h = P.fieldLines;
-  /* horizontal oversample, backed off rather than clipped on wide viewports so
-     the raster never silently changes shape */
-  let over = 3;
-  if(h * aspect * over > 1440) over = Math.max(1, 1440 / (h * aspect));
-  const w = Math.round(Math.max(320, h * aspect * over));
-  if(w !== procW || h !== procH){
-    procW = w; procH = h;
-    for(const k of ['a', 'b', 'prev', 'b1', 'b2']) if(FB[k]) {
-      gl.deleteFramebuffer(FB[k].fb); gl.deleteTexture(FB[k].tex);
-    }
-    FB.a    = makeFbo(w, h);
-    FB.b    = makeFbo(w, h);
-    FB.prev = makeFbo(w, h);
-    FB.b1 = makeFbo(Math.max(64, w >> 2), Math.max(64, h >> 2));
-    FB.b2 = makeFbo(Math.max(64, w >> 2), Math.max(64, h >> 2));
-  }
-
-  /* The OSD is inserted by the camera's character generator, downstream of the
-     tape, so it keeps its own raster — it still gets scanned, bloomed and bent
-     by the CRT pass, it just doesn't go through the head. */
-  const oh = Math.round(Math.min(760, Math.max(420, canvas.height / 2)));
-  const ow = Math.round(oh * aspect);
-  if(ow !== osdCanvas.width || oh !== osdCanvas.height){
-    osdCtx = OSD.init(osdCanvas, ow, oh);
-  }
-}
-
-function resize(){
-  const vp = document.getElementById('viewport').getBoundingClientRect();
-  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
-  const w = Math.max(2, Math.round(vp.width * dpr));
-  const h = Math.max(2, Math.round(vp.height * dpr));
-  if(canvas.width !== w || canvas.height !== h){
-    canvas.width = w; canvas.height = h;
-  }
-  allocRaster();
-}
-
-/* ==================================================================
-   SOURCE — camera / test bars
-   ================================================================== */
-let srcW = 640, srcH = 480, srcReady = false;
+let barsCanvas, barsCtx, camAspect = 1, srcReady = false;
 
 async function startCamera(){
   stopCamera();
   try{
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        facingMode: { ideal: S.facing },
-        width:  { ideal: 1280 },
-        height: { ideal: 720 },
-        frameRate: { ideal: 30 }
-      },
+      video: { facingMode: { ideal: S.facing }, width: { ideal: 1280 },
+               height: { ideal: 1280 }, frameRate: { ideal: 30 } },
       audio: false
     });
     video.srcObject = stream;
     video.setAttribute('playsinline', '');
     await video.play();
-    S.source = 'cam';
-    srcReady = true;
+    S.source = 'cam'; srcReady = true;
     msg('CAMERA HEAD ONLINE');
     return true;
   } catch(e){
-    console.warn('camera failed', e);
-    S.source = 'bars';
-    srcReady = true;
-    msg('NO CAMERA — TEST SIGNAL', true);
+    S.source = 'bars'; srcReady = true;
+    msg('NO CAMERA - INTERNAL PATTERN', true);
     toast('Camera unavailable: ' + (e.name || e.message));
     return false;
   }
 }
-
 function stopCamera(){
   const st = video.srcObject;
   if(st){ st.getTracks().forEach(t => t.stop()); video.srcObject = null; }
 }
 
-/* SMPTE-ish bars with moving elements so the artifacts have something to chew */
+/* An internal pattern generator, square, with the things the chain needs in
+   order to show what it is doing: saturated edges for the chroma bandwidth, a
+   frequency wedge for the luma bandwidth, and movement for the scan. */
 function drawBars(t){
   const c = barsCtx, w = barsCanvas.width, h = barsCanvas.height;
   const bars = ['#c0c0c0','#c0c000','#00c0c0','#00c000','#c000c0','#c00000','#0000c0'];
   const bw = w / 7;
-  for(let i = 0; i < 7; i++){ c.fillStyle = bars[i]; c.fillRect(i * bw, 0, bw + 1, h * 0.62); }
-  const rev = ['#0000c0','#131313','#c000c0','#131313','#00c0c0','#131313','#c0c0c0'];
-  for(let i = 0; i < 7; i++){ c.fillStyle = rev[i]; c.fillRect(i * bw, h * 0.62, bw + 1, h * 0.10); }
+  for(let i = 0; i < 7; i++){ c.fillStyle = bars[i]; c.fillRect(i * bw, 0, bw + 1, h * 0.58); }
 
-  // luminance ramp + pluge
-  const grd = c.createLinearGradient(0, 0, w * 0.6, 0);
-  grd.addColorStop(0, '#000'); grd.addColorStop(1, '#fff');
-  c.fillStyle = grd; c.fillRect(0, h * 0.72, w * 0.6, h * 0.16);
-  c.fillStyle = '#000'; c.fillRect(w * 0.6, h * 0.72, w * 0.4, h * 0.16);
-  c.fillStyle = '#1a1a1a'; c.fillRect(w * 0.68, h * 0.72, w * 0.06, h * 0.16);
-  c.fillStyle = '#2e2e2e'; c.fillRect(w * 0.80, h * 0.72, w * 0.06, h * 0.16);
+  c.fillStyle = '#101010'; c.fillRect(0, h * 0.58, w, h * 0.42);
 
-  // bottom strip: motion so the time-base errors read
-  c.fillStyle = '#0a0a0a'; c.fillRect(0, h * 0.88, w, h * 0.12);
-  const bx = (t * 90) % (w + 120) - 60;
-  c.fillStyle = '#ffffff'; c.fillRect(bx, h * 0.90, 56, h * 0.08);
-  c.fillStyle = '#ff2020'; c.fillRect(w - bx - 40, h * 0.90, 40, h * 0.08);
-
-  // fine detail wedge — shows the luma bandwidth loss immediately
-  c.fillStyle = '#000'; c.fillRect(w * 0.62, 0, w * 0.38, h * 0.30);
-  c.fillStyle = '#fff';
-  for(let x = 0; x < w * 0.36; x += 2 + Math.floor(x / 40)){
-    c.fillRect(w * 0.63 + x, h * 0.03, 1, h * 0.24);
+  // frequency wedge — increasingly fine vertical bars
+  c.fillStyle = '#ffffff';
+  let x = 0, pitch = 1;
+  while(x < w * 0.62){
+    c.fillRect(w * 0.02 + x, h * 0.61, pitch, h * 0.16);
+    x += pitch * 2; pitch += 0.14;
   }
-  c.fillStyle = '#fff';
-  c.font = 'bold 26px ui-monospace, Menlo, monospace';
-  c.fillText('CAT-9 TEST', w * 0.64, h * 0.44);
+
+  // greyscale staircase
+  for(let i = 0; i < 8; i++){
+    const v = Math.round(255 * i / 7);
+    c.fillStyle = `rgb(${v},${v},${v})`;
+    c.fillRect(i * w / 8, h * 0.79, w / 8 + 1, h * 0.10);
+  }
+
+  // moving element
+  const bx = (t * 110) % (w + 140) - 70;
+  c.fillStyle = '#ffffff'; c.fillRect(bx, h * 0.90, 60, h * 0.08);
+  c.fillStyle = '#ff2020'; c.fillRect(w - bx - 44, h * 0.90, 44, h * 0.08);
+
+  c.fillStyle = '#ffffff';
+  c.font = `bold ${Math.round(h * 0.05)}px ui-monospace, Menlo, monospace`;
+  c.fillText('CAT-9', w * 0.03, h * 0.53);
 }
 
 function uploadSource(t){
-  gl.bindTexture(gl.TEXTURE_2D, srcTex);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-  try{
-    if(S.source === 'cam' && video.readyState >= 2 && video.videoWidth){
-      srcW = video.videoWidth; srcH = video.videoHeight;
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-    } else {
-      drawBars(t);
-      srcW = barsCanvas.width; srcH = barsCanvas.height;
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, barsCanvas);
-    }
-  } catch(e){ /* video not decodable yet */ }
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  if(S.source === 'cam' && video.readyState >= 2 && video.videoWidth){
+    camAspect = video.videoWidth / video.videoHeight;
+    CHAIN.uploadCam(camTex, video);
+  } else {
+    drawBars(t);
+    camAspect = 1;
+    CHAIN.uploadCam(camTex, barsCanvas);
+  }
 }
 
-/* ==================================================================
-   FAULT SCHEDULER — the "mistakes"
-   ================================================================== */
+/* ---------------------------------------------------------------------------
+   TRANSPORT
+   The tape does not arrive at the head on time. Wow is a slow speed error over
+   roughly one drum revolution, flutter is faster, and there is per-line scatter
+   on top. All of it is expressed as a timing error in samples, which is the
+   only thing timing error physically is.
+   --------------------------------------------------------------------------- */
+function buildJitter(){
+  const H = sys.fieldLines;
+  const bias = CHAIN.JITTER_BIAS;
+  const spl = sys.spl;
+  // one sample at 24 MHz is ~42 ns; a few hundred nanoseconds of error is a
+  // visible wobble, several microseconds is a tear
+  const usec = spl / 64;             // samples per microsecond
+
+  for(let L = 0; L < H; L++){
+    const f = L / H;
+    let v = bias;
+    v += Math.sin(S.transportPhase + f * Math.PI * 2) * P.wow * 0.9 * usec;
+    v += Math.sin(S.transportPhase * 7.7 + f * Math.PI * 11) * P.flutter * 0.30 * usec;
+    v += (Math.random() - 0.5) * P.jitterAmt * 0.22 * usec;
+
+    // manual tracking: the head is off the centre of the track, worst where the
+    // helical scan starts
+    v += S.tracking * (0.25 + 0.75 * (1 - f)) * 1.1 * usec;
+
+    // a servo that has lost lock throws whole microseconds around
+    if(S.trkBurst > 0.001){
+      const band = Math.max(0, Math.sin((f * 1.7 - S.transportPhase * 0.3) * Math.PI * 2));
+      v += (Math.random() - 0.5) * S.trkBurst * band * 9 * usec;
+    }
+
+    // the head hands over at the bottom of the field
+    if(L > H - 7) v += P.headSwitch * 3.2 * usec;
+
+    jitter[L] = v;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   FAULTS
+   Each of these perturbs a physical quantity and then lets the chain decide
+   what that looks like. None of them draws anything.
+   --------------------------------------------------------------------------- */
 const FAULTS = {
-  tracking: { mean: 14, run: () => {
-    S.trkBurst = 0.55 + Math.random() * 0.45;
-    S.jitterBoost = 0.5;
-    decay('trkBurst', 0.25 + Math.random() * 1.1);
-    decay('jitterBoost', 0.6);
-    msg('SERVO UNLOCK', true); audioFault('tracking');
+  servo: { mean: 15, label: 'Servo unlock', run(){
+    S.trkBurst = 0.5 + Math.random() * 0.5;
+    decay('trkBurst', 0.3 + Math.random() * 1.2);
+    msg('SERVO UNLOCK', true); audioFault('servo');
   }},
-  roll: { mean: 42, run: () => {
-    S.rollVel = (0.25 + Math.random() * 0.55) * (Math.random() < 0.5 ? -1 : 1);
-    setTimeout(() => { S.rollVel = 0; S.roll = 0; }, 500 + Math.random() * 1600);
-    msg('V-HOLD LOSS', true); audioFault('roll');
+  vhold: { mean: 46, label: 'V-hold loss', run(){
+    S.vsyncOK = 0;
+    S.rollVel = (0.4 + Math.random() * 1.6) * (Math.random() < 0.5 ? -1 : 1);
+    setTimeout(() => { S.vsyncOK = 1; }, 400 + Math.random() * 1500);
+    msg('FIELD SYNC LOST', true); audioFault('vhold');
   }},
-  chroma: { mean: 26, run: () => {
-    S.chromaKill = 0.8 + Math.random() * 0.2;
-    decay('chromaKill', 0.4 + Math.random() * 2.2);
+  chroma: { mean: 30, label: 'Chroma loss', run(){
+    S.chromaLevel = 0.03;
+    rampTo('chromaLevel', 1, 0.5 + Math.random() * 2.2);
     msg('CHROMA CIRCUIT FAIL', true); audioFault('chroma');
   }},
-  clog: { mean: 55, run: () => {
-    S.clogY = 0.12 + Math.random() * 0.76;
-    S.clog = 0.6 + Math.random() * 0.4;
-    decay('clog', 0.8 + Math.random() * 2.5);
-    msg('HEAD CLOG ' + Math.floor(S.clogY * 100), true); audioFault('clog');
+  clog: { mean: 58, label: 'Head clog', run(){
+    S.clogY = 0.10 + Math.random() * 0.8;
+    S.clog = 0.65 + Math.random() * 0.35;
+    decay('clog', 0.9 + Math.random() * 2.6);
+    msg('HEAD CLOG', true); audioFault('clog');
   }},
-  stutter: { mean: 33, run: () => {
+  shed: { mean: 13, label: 'Oxide shed', run(){
+    S.dropoutBoost = 0.45 + Math.random() * 0.55;
+    decay('dropoutBoost', 0.2 + Math.random() * 0.7);
+    audioFault('shed');
+  }},
+  crease: { mean: 40, label: 'Tape crease', run(){
+    S.wearBoost = 0.6 + Math.random() * 0.4;
+    decay('wearBoost', 0.7 + Math.random() * 1.2);
+    S.trkBurst = Math.max(S.trkBurst, 0.35);
+    decay('trkBurst', 0.6);
+    msg('TAPE DAMAGE', true); audioFault('crease');
+  }},
+  stutter: { mean: 36, label: 'Transport stall', run(){
     S.freeze = true;
-    S.jitterBoost = 0.8;
-    decay('jitterBoost', 0.5);
-    setTimeout(() => { S.freeze = false; }, 90 + Math.random() * 320);
+    S.trkBurst = Math.max(S.trkBurst, 0.5);
+    decay('trkBurst', 0.4);
+    setTimeout(() => { S.freeze = false; }, 100 + Math.random() * 340);
     audioFault('stutter');
   }},
-  crease: { mean: 38, run: () => {
-    S.creaseY = 1.05;
-    S.crease = 0.7 + Math.random() * 0.3;
-    const dur = 700 + Math.random() * 900, t0 = performance.now();
-    const step = () => {
-      const k = (performance.now() - t0) / dur;
-      if(k >= 1){ S.crease = 0; return; }
-      S.creaseY = 1.05 - k * 1.2;
-      requestAnimationFrame(step);
-    };
-    step();
-    msg('TAPE CREASE', true); audioFault('crease');
-  }},
-  dropout: { mean: 11, run: () => {
-    S.dropoutBoost = 0.5 + Math.random() * 0.5;
-    decay('dropoutBoost', 0.15 + Math.random() * 0.6);
-    audioFault('dropout');
-  }},
-  agc: { mean: 19, run: () => {
-    const target = 0.72 + Math.random() * 0.55, t0 = performance.now();
-    const dur = 400 + Math.random() * 900;
+  agc: { mean: 21, label: 'AGC hunt', run(){
+    const target = 0.65 + Math.random() * 0.7, t0 = performance.now();
+    const dur = 400 + Math.random() * 1000;
     const step = () => {
       const k = (performance.now() - t0) / dur;
       if(k >= 1){ S.agc = 1; return; }
@@ -387,23 +260,36 @@ const FAULTS = {
     };
     step();
   }},
-  warn: { mean: 90, run: () => {
-    const texts = ['TAPE FAULT', 'RF LOW', 'DEW', 'TRACKING ERR', 'CHECK TAPE'];
-    S.warnText = texts[Math.floor(Math.random() * texts.length)];
+  hue: { mean: 34, label: 'Burst phase error', run(){
+    S.hueErr = (Math.random() - 0.5) * 0.22;
+    rampTo('hueErr', 0, 0.6 + Math.random() * 1.8);
+    audioFault('shed');
+  }},
+  warn: { mean: 95, label: 'Warning flash', run(){
+    const texts = ['TAPE FAULT', 'RF LOW', 'DEW', 'SERVO ERR', 'CHECK TAPE'];
+    S.warnText = texts[(Math.random() * texts.length) | 0];
     S.warn = 1;
-    decay('warn', 0.9 + Math.random() * 1.4);
+    decay('warn', 1.0 + Math.random() * 1.4);
   }}
 };
 
-const decayers = [];
-function decay(key, seconds){
-  decayers.push({ key, rate: 1 / Math.max(0.05, seconds) });
+const decayers = [], ramps = [];
+function decay(key, seconds){ decayers.push({ key, rate: 1 / Math.max(0.05, seconds) }); }
+function rampTo(key, target, seconds){
+  ramps.push({ key, target, rate: 1 / Math.max(0.05, seconds), from: S[key] });
 }
 function stepDecay(dt){
   for(let i = decayers.length - 1; i >= 0; i--){
     const d = decayers[i];
     S[d.key] -= d.rate * dt;
     if(S[d.key] <= 0){ S[d.key] = 0; decayers.splice(i, 1); }
+  }
+  for(let i = ramps.length - 1; i >= 0; i--){
+    const r = ramps[i];
+    S[r.key] += (r.target - r.from) * r.rate * dt;
+    if((r.target > r.from && S[r.key] >= r.target) || (r.target <= r.from && S[r.key] <= r.target)){
+      S[r.key] = r.target; ramps.splice(i, 1);
+    }
   }
 }
 
@@ -413,34 +299,31 @@ function scheduleFaults(now){
   for(const k in FAULTS){
     if(nextAt[k] === undefined){ nextAt[k] = now + FAULTS[k].mean * (0.3 + Math.random()); continue; }
     if(now >= nextAt[k]){
-      // faults get more frequent as the reel wears
-      const wearK = 1 - Math.min(0.75, (P.wear + S.runtime / 900) * 0.5);
-      const scale = FAULTS[k].mean * wearK / Math.max(0.04, rate);
-      nextAt[k] = now + scale * (0.35 + Math.random() * 1.6);
+      const worn = 1 - Math.min(0.72, (S.wear + S.runtime / 1200) * 0.5);
+      const scale = FAULTS[k].mean * worn / Math.max(0.03, rate);
+      nextAt[k] = now + scale * (0.35 + Math.random() * 1.7);
       if(rate > 0.02) FAULTS[k].run();
     }
   }
 }
 
 function msg(text, err){
-  S.messages.push({ text, err: !!err, life: 2.6 });
+  S.messages.push({ text, err: !!err, life: 2.8 });
   if(S.messages.length > 5) S.messages.shift();
 }
 
-/* ==================================================================
-   AUDIO — motor hum, tape hiss, fault swells
-   ================================================================== */
+/* ---------------------------------------------------------------------------
+   AUDIO — the linear track off the same tape, plus the machine itself
+   --------------------------------------------------------------------------- */
 let AC = null, AUD = {};
 function initAudio(){
   if(AC) return;
-  try{
-    AC = new (window.AudioContext || window.webkitAudioContext)();
-  } catch(e){ return; }
+  try { AC = new (window.AudioContext || window.webkitAudioContext)(); }
+  catch(e){ return; }
 
   const master = AC.createGain(); master.gain.value = 0;
   master.connect(AC.destination);
 
-  // pink-ish tape hiss
   const len = AC.sampleRate * 2;
   const buf = AC.createBuffer(1, len, AC.sampleRate);
   const d = buf.getChannelData(0);
@@ -452,92 +335,96 @@ function initAudio(){
     b2 = 0.57000 * b2 + w * 1.0526913;
     d[i] = (b0 + b1 + b2 + w * 0.1848) * 0.16;
   }
-  const hiss = AC.createBufferSource();
-  hiss.buffer = buf; hiss.loop = true;
-  const hissHP = AC.createBiquadFilter(); hissHP.type = 'highpass'; hissHP.frequency.value = 900;
-  const hissLP = AC.createBiquadFilter(); hissLP.type = 'lowpass';  hissLP.frequency.value = 7000;
-  const hissG = AC.createGain(); hissG.gain.value = 0.32;
-  hiss.connect(hissHP).connect(hissLP).connect(hissG).connect(master);
+  const hiss = AC.createBufferSource(); hiss.buffer = buf; hiss.loop = true;
+  const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 700;
+  const lp = AC.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 6500;
+  const hissG = AC.createGain(); hissG.gain.value = 0.30;
+  hiss.connect(hp).connect(lp).connect(hissG).connect(master);
   hiss.start();
 
-  // capstan motor hum (50Hz + harmonic) and the 30Hz head-drum flutter
-  const humG = AC.createGain(); humG.gain.value = 0.055;
+  const humG = AC.createGain(); humG.gain.value = 0.05;
   [50, 100, 150].forEach((f, i) => {
     const o = AC.createOscillator(); o.type = 'sine'; o.frequency.value = f;
-    const g = AC.createGain(); g.gain.value = [1, 0.42, 0.16][i];
+    const g = AC.createGain(); g.gain.value = [1, 0.4, 0.15][i];
     o.connect(g).connect(humG); o.start();
   });
   humG.connect(master);
 
-  const flutter = AC.createOscillator(); flutter.type = 'sine'; flutter.frequency.value = 29.97;
-  const flutterG = AC.createGain(); flutterG.gain.value = 0.10;
-  flutter.connect(flutterG).connect(hissG.gain);
-  flutter.start();
+  // the head drum turns at 25 rev/s on PAL; you can hear it in the hiss
+  const drum = AC.createOscillator(); drum.type = 'sine'; drum.frequency.value = 25;
+  const drumG = AC.createGain(); drumG.gain.value = 0.09;
+  drum.connect(drumG).connect(hissG.gain); drum.start();
 
   const faultBus = AC.createGain(); faultBus.gain.value = 1;
   faultBus.connect(master);
-
   const rec = AC.createMediaStreamDestination();
   master.connect(rec);
 
-  AUD = { master, hissG, humG, faultBus, rec };
+  AUD = { master, hissG, faultBus, rec, drum };
 }
-
 function audioLevel(){
   if(!AC || !AUD.master) return;
-  const target = S.audioOn ? 0.34 : 0;
-  AUD.master.gain.setTargetAtTime(target, AC.currentTime, 0.08);
+  AUD.master.gain.setTargetAtTime(S.audioOn ? 0.32 : 0, AC.currentTime, 0.08);
 }
-
 function audioFault(kind){
   if(!AC || !S.audioOn || !AUD.faultBus) return;
   const now = AC.currentTime;
-  if(kind === 'tracking' || kind === 'clog' || kind === 'crease'){
+  if(kind === 'servo' || kind === 'clog' || kind === 'crease' || kind === 'vhold'){
     const n = AC.createBufferSource();
     const len = Math.floor(AC.sampleRate * 0.5);
     const b = AC.createBuffer(1, len, AC.sampleRate);
-    const d = b.getChannelData(0);
-    for(let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const dd = b.getChannelData(0);
+    for(let i = 0; i < len; i++) dd[i] = (Math.random() * 2 - 1) * (1 - i / len);
     n.buffer = b;
     const bp = AC.createBiquadFilter(); bp.type = 'bandpass';
-    bp.frequency.value = 1200 + Math.random() * 2600; bp.Q.value = 1.4;
+    bp.frequency.value = 900 + Math.random() * 2800; bp.Q.value = 1.3;
     const g = AC.createGain();
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(0.55, now + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.5, now + 0.02);
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.45);
     n.connect(bp).connect(g).connect(AUD.faultBus);
     n.start(now); n.stop(now + 0.5);
-  } else if(kind === 'stutter' || kind === 'dropout'){
+  } else {
     const o = AC.createOscillator(); o.type = 'square';
-    o.frequency.setValueAtTime(180 + Math.random() * 400, now);
+    o.frequency.setValueAtTime(160 + Math.random() * 420, now);
     const g = AC.createGain();
     g.gain.setValueAtTime(0.0001, now);
-    g.gain.exponentialRampToValueAtTime(0.20, now + 0.005);
+    g.gain.exponentialRampToValueAtTime(0.17, now + 0.005);
     g.gain.exponentialRampToValueAtTime(0.0001, now + 0.09);
     o.connect(g).connect(AUD.faultBus);
     o.start(now); o.stop(now + 0.1);
   }
 }
 
-/* ==================================================================
-   RENDER LOOP
-   ================================================================== */
+/* ---------------------------------------------------------------------------
+   FIELD LOOP — one field per tick, at the system's real field rate
+   --------------------------------------------------------------------------- */
 let last = performance.now() / 1000;
-let frameNo = 0;
-let clock = 0;
+let clock = 0, acc = 0, fpsAcc = performance.now() / 1000, fpsN = 0;
+let canvas;
 
-function frame(){
-  requestAnimationFrame(frame);
+function loop(){
+  requestAnimationFrame(loop);
   if(!S.booted) return;
 
   const now = performance.now() / 1000;
   let dt = now - last; last = now;
-  if(dt > 0.25) dt = 0.25;             // tab was hidden — don't fast-forward the tape
+  if(dt > 0.25) dt = 0.25;
   clock += dt;
-  frameNo++;
 
-  simulate(dt);
-  render();
+  const fieldPeriod = 1 / (sys.fps * 2);
+  acc += dt;
+  if(acc < fieldPeriod) return;          // not time for a field yet
+  acc = Math.min(acc - fieldPeriod, fieldPeriod);
+
+  const t0 = performance.now();
+  simulate(fieldPeriod);
+  renderOne(fieldPeriod);
+  S.fieldMs = performance.now() - t0;
+
+  /* meter against wall time, not against the ticks we chose to render on */
+  fpsN++;
+  if(now - fpsAcc > 0.5){ S.fps = fpsN / (now - fpsAcc); fpsAcc = now; fpsN = 0; }
 }
 
 function simulate(dt){
@@ -545,179 +432,91 @@ function simulate(dt){
   stepDecay(dt);
 
   S.runtime += dt;
-  S.wearScroll += dt * 0.35;
-  S.roll = (S.roll + S.rollVel * dt) % 1;
+  S.wearScroll += dt * 0.30;
+  S.transportPhase += dt * Math.PI * 2 * sys.fps;   // one drum revolution per frame
   S.battery = Math.max(0, S.battery - dt * 0.00022);
+
+  if(S.vsyncOK < 0.5 || Math.abs(S.rollVel) > 0.001){
+    S.roll += S.rollVel * dt * sys.activeLines;
+    if(S.vsyncOK > 0.5) S.rollVel *= Math.pow(0.02, dt);   // the flywheel pulls it back
+  } else {
+    S.roll *= Math.pow(0.01, dt);
+  }
 
   if(S.recording) S.tcSec += dt;
   S.counter += dt;
 
-  // message lifetimes
   for(let i = S.messages.length - 1; i >= 0; i--){
     S.messages[i].life -= dt;
     if(S.messages[i].life <= 0) S.messages.splice(i, 1);
   }
   if(S.showTracking > 0) S.showTracking -= dt * 0.6;
 
-  // signal strength follows the fault channels
-  const bad = Math.max(S.trkBurst, S.clog, S.crease, Math.abs(P.tracking));
-  S.signal += ((0.92 - bad * 0.8 - P.wear * 0.25) - S.signal) * Math.min(1, dt * 4);
-  S.glitch = Math.min(1, S.trkBurst * 0.9 + S.crease * 0.5 + S.clog * 0.4 + Math.abs(P.tracking) * 0.4);
+  const bad = Math.max(S.trkBurst, S.clog, S.wearBoost, Math.abs(S.tracking));
+  S.signal += ((0.94 - bad * 0.8 - S.wear * 0.3) - S.signal) * Math.min(1, dt * 5);
+  S.glitch = Math.min(1, S.trkBurst * 0.9 + S.clog * 0.4 + S.wearBoost * 0.5
+                       + Math.abs(S.tracking) * 0.5 + (1 - S.vsyncOK) * 0.6);
 
-  // random single-frame OSD flicker — the character generator stumbling
-  S.bright = Math.random() < 0.006 ? 0.55 + Math.random() * 0.6 : 1;
+  S.flash = Math.random() < 0.005 ? 0.6 + Math.random() * 0.55 : 1;
+
+  S.field = 1 - S.field;
+  S.fieldIdx = (S.fieldIdx + 1) % 8;
 }
 
-function render(){
+function renderOne(dt){
   resize();
-  gl.bindVertexArray(quadVao);
-  gl.disable(gl.BLEND);
-
   if(!S.freeze) uploadSource(clock);
 
-  /* ---- PASS 0: source cover-fit ----
-     Fit against the *displayed* aspect, not the raster's: the raster is
-     deliberately oversampled horizontally and gets squeezed back on output,
-     so using procW/procH here would stretch the picture. */
-  const dstA = canvas.width / canvas.height, srcA = srcW / srcH;
-  let sx = 1, sy = 1;
-  if(srcA > dstA) sx = dstA / srcA; else sy = srcA / dstA;
+  buildJitter();
 
-  let pr = use(PR.source);
-  tex(pr, 'u_tex', srcTex, 0);
-  f2(pr, 'u_scale', sx, sy);
-  f2(pr, 'u_off', 0, 0);
-  f1(pr, 'u_flip', (S.source === 'cam' && S.facing === 'user') ? 1 : 0);
-  f1(pr, 'u_lens', P.lens);
-  f2(pr, 'u_texel', 1 / srcW, 1 / srcH);
-  bind(FB.a);
-  drawQuad();
+  const st = {
+    field: S.field, fieldIdx: S.fieldIdx, time: clock, dt,
+    blend: 1.0, camTex, camAspect, flip: (S.source === 'cam' && S.facing === 'user'),
+    jitter,
+    roll: S.roll, hOffset: 0, vsyncOK: S.vsyncOK,
+    dropout: Math.min(1.4, S.dropout + S.dropoutBoost),
+    wear: Math.min(1.2, S.wear + S.wearBoost + S.runtime / 2600),
+    wearScroll: S.wearScroll,
+    clog: S.clog, clogY: S.clogY,
+    chromaLevel: S.chromaLevel, hueErr: S.hueErr, agc: S.agc,
+    flash: S.flash, ultraviolet: S.ultraviolet,
+    osdOn: S.osdOn
+  };
 
-  /* ---- PASS 1: tape ---- */
-  pr = use(PR.tape);
-  tex(pr, 'u_src', FB.a.tex, 0);
-  f2(pr, 'u_res', procW, procH);
-  f1(pr, 'u_time', clock);
-  f1(pr, 'u_frame', frameNo);
-  f1(pr, 'u_srcFlip', 0);
-  f1(pr, 'u_lumaBw', P.lumaBw);
-  f1(pr, 'u_chromaBw', P.chromaBw);
-  f1(pr, 'u_chromaDly', P.chromaDly);
-  f1(pr, 'u_sharp', P.sharp);
-  f1(pr, 'u_noise', P.noise + S.trkBurst * 0.3);
-  f1(pr, 'u_sat', P.sat);
-  f1(pr, 'u_level', P.level);
-  f1(pr, 'u_jitter', Math.min(1.6, P.jitter + S.jitterBoost));
-  f1(pr, 'u_headsw', P.headsw);
-  f1(pr, 'u_dropout', Math.min(1.4, P.dropout + S.dropoutBoost));
-  f1(pr, 'u_tracking', P.tracking);
-  f1(pr, 'u_roll', S.roll);
-  f1(pr, 'u_fieldLines', P.fieldLines);
-  f1(pr, 'u_clog', S.clog);
-  f1(pr, 'u_clogY', S.clogY);
-  f1(pr, 'u_crease', S.crease);
-  f1(pr, 'u_creaseY', S.creaseY);
-  f1(pr, 'u_trkBurst', S.trkBurst);
-  f1(pr, 'u_lumaNoiseSeed', (frameNo % 977) * 1.37);
-  bind(FB.b);
-  drawQuad();
-
-  /* ---- PASS 2: degradation + generation loss ---- */
-  pr = use(PR.degrade);
-  tex(pr, 'u_tape', FB.b.tex, 0);
-  tex(pr, 'u_prev', FB.prev.tex, 1);
-  f2(pr, 'u_res', procW, procH);
-  f1(pr, 'u_time', clock);
-  f1(pr, 'u_gen', P.gen);
-  f1(pr, 'u_wear', Math.min(1, P.wear + S.runtime / 2400));
-  f1(pr, 'u_chromaKill', S.chromaKill);
-  f1(pr, 'u_agc', S.agc);
-  f1(pr, 'u_dotcrawl', P.dotcrawl);
-  f1(pr, 'u_wearScroll', S.wearScroll);
-  bind(FB.a);
-  drawQuad();
-
-  /* feedback store for the next generation */
-  pr = use(PR.blit);
-  tex(pr, 'u_tex', FB.a.tex, 0);
-  bind(FB.prev);
-  drawQuad();
-
-  /* ---- PASS 3: bloom ---- */
-  pr = use(PR.thresh);
-  tex(pr, 'u_tex', FB.a.tex, 0);
-  f1(pr, 'u_cut', 0.52);
-  bind(FB.b1);
-  drawQuad();
-
-  pr = use(PR.blur);
-  tex(pr, 'u_tex', FB.b1.tex, 0);
-  f2(pr, 'u_dir', 1 / FB.b1.w, 0);
-  bind(FB.b2);
-  drawQuad();
-
-  tex(pr, 'u_tex', FB.b2.tex, 0);
-  f2(pr, 'u_dir', 0, 1 / FB.b1.h);
-  bind(FB.b1);
-  drawQuad();
-
-  /* ---- OSD ---- */
   if(S.osdOn){
+    const [ow, oh] = CHAIN.osdSize;
     OSD.draw({
-      time: clock, mode: S.mode, recording: S.recording,
-      tcSec: S.tcSec, counter: S.counter, battery: S.battery,
-      signal: S.signal, tracking: P.tracking, showTracking: S.showTracking,
-      date: new Date(), glitch: S.glitch, messages: S.messages,
-      tapeName: S.tapeName, speed: S.speed, wear: Math.min(1, P.wear + S.runtime / 2400),
-      warn: S.warn, warnText: S.warnText, fps: 25
+      time: clock, mode: S.mode, recording: S.recording, tcSec: S.tcSec,
+      counter: S.counter, battery: S.battery, signal: S.signal,
+      tracking: S.tracking, showTracking: S.showTracking, date: new Date(),
+      glitch: S.glitch, messages: S.messages, tapeName: S.tapeName,
+      speed: S.speed, wear: st.wear, warn: S.warn, warnText: S.warnText,
+      fps: Math.round(sys.fps), system: sys.name, ultraviolet: S.ultraviolet
     });
-    gl.bindTexture(gl.TEXTURE_2D, osdTex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, osdCanvas);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    CHAIN.uploadOSD(OSD.canvas);
   }
 
-  /* ---- PASS 4: monitor ---- */
-  pr = use(PR.crt);
-  tex(pr, 'u_tex', FB.a.tex, 0);
-  tex(pr, 'u_bloom', FB.b1.tex, 1);
-  tex(pr, 'u_osd', osdTex, 2);
-  f2(pr, 'u_res', canvas.width, canvas.height);
-  f1(pr, 'u_time', clock);
-  f1(pr, 'u_curve', P.curve);
-  f1(pr, 'u_scan', P.scan);
-  f1(pr, 'u_mask', P.mask);
-  f1(pr, 'u_bloomAmt', P.bloom);
-  f1(pr, 'u_vig', P.vig);
-  f1(pr, 'u_osdOn', S.osdOn ? 1 : 0);
-  f1(pr, 'u_bright', S.bright);
-  f1(pr, 'u_lines', P.fieldLines);
-  f1(pr, 'u_dpr', Math.min(window.devicePixelRatio || 1, 2.5));
-  bind(null);
-  drawQuad();
+  CHAIN.renderField(st, P);
 }
 
-/* ==================================================================
-   CAPTURE — stills and tape recording
-   ================================================================== */
+function resize(){
+  const vp = document.getElementById('viewport').getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  const s = Math.max(2, Math.round(Math.min(vp.width, vp.height) * dpr));
+  if(canvas.width !== s || canvas.height !== s){ canvas.width = s; canvas.height = s; }
+}
+
+/* ---------------------------------------------------------------------------
+   CAPTURE
+   --------------------------------------------------------------------------- */
 let recorder = null, chunks = [], recStream = null;
 
 function pickMime(){
-  const opts = [
-    'video/mp4;codecs=avc1.42E01E',
-    'video/mp4',
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm'
-  ];
+  const opts = ['video/mp4;codecs=avc1.42E01E', 'video/mp4',
+                'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
   for(const m of opts) if(window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
   return '';
 }
-
 async function saveBlob(blob, filename){
   const file = new File([blob], filename, { type: blob.type });
   if(navigator.canShare && navigator.canShare({ files: [file] })){
@@ -730,122 +529,240 @@ async function saveBlob(blob, filename){
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 20000);
 }
-
 function stamp(){
   const d = new Date(), p = n => String(n).padStart(2, '0');
   return `${d.getFullYear()}${p(d.getMonth()+1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
-
 function grabStill(){
   canvas.toBlob(b => {
-    if(!b) { toast('Still failed'); return; }
+    if(!b){ toast('Still failed'); return; }
     saveBlob(b, `CAT9-${stamp()}.png`);
-    toast('Still captured');
+    toast('Frame captured');
   }, 'image/png');
-  S.warn = 0;
-  msg('STILL CAPTURE');
+  msg('FRAME CAPTURE');
 }
-
 function toggleRecord(){
-  if(!window.MediaRecorder){ toast('Recording unsupported on this browser'); return; }
+  if(!window.MediaRecorder){ toast('Recording unsupported here'); return; }
   if(S.recording) return stopRecord();
-
   const mime = pickMime();
   try{
-    recStream = canvas.captureStream(30);
-    if(S.audioOn && AC && AUD.rec){
-      AUD.rec.stream.getAudioTracks().forEach(t => recStream.addTrack(t));
-    }
+    recStream = canvas.captureStream(Math.round(sys.fps * 2));
+    if(S.audioOn && AC && AUD.rec) AUD.rec.stream.getAudioTracks().forEach(t => recStream.addTrack(t));
     recorder = new MediaRecorder(recStream, mime ? { mimeType: mime, videoBitsPerSecond: 8_000_000 } : undefined);
     chunks = [];
     recorder.ondataavailable = e => { if(e.data && e.data.size) chunks.push(e.data); };
     recorder.onstop = () => {
       const type = recorder.mimeType || mime || 'video/webm';
       const blob = new Blob(chunks, { type });
-      const ext = type.includes('mp4') ? 'mp4' : 'webm';
-      if(blob.size > 0) saveBlob(blob, `CAT9-${stamp()}.${ext}`);
+      if(blob.size) saveBlob(blob, `CAT9-${stamp()}.${type.includes('mp4') ? 'mp4' : 'webm'}`);
       recStream && recStream.getTracks().forEach(t => t.stop());
       recStream = null;
     };
     recorder.start(1000);
-    S.recording = true;
-    S.mode = 'REC';
-    S.tcSec = 0;
-    msg('REC START');
-    syncUI();
-  } catch(e){
-    console.warn(e);
-    toast('Recorder error: ' + (e.name || e.message));
-  }
+    S.recording = true; S.mode = 'REC'; S.tcSec = 0;
+    msg('REC START'); syncUI();
+  } catch(e){ toast('Recorder error: ' + (e.name || e.message)); }
 }
-
 function stopRecord(){
   try { recorder && recorder.state !== 'inactive' && recorder.stop(); } catch(e){}
-  S.recording = false;
-  S.mode = 'STANDBY';
-  msg('REC STOP');
-  syncUI();
+  S.recording = false; S.mode = 'STANDBY';
+  msg('REC STOP'); syncUI();
 }
 
-/* ==================================================================
-   SHELL UI
-   ================================================================== */
+/* ---------------------------------------------------------------------------
+   PANEL
+   --------------------------------------------------------------------------- */
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 
 let toastTimer = null;
 function toast(t){
   const el = $('#toast');
-  el.textContent = t;
-  el.classList.add('show');
+  el.textContent = t; el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
-const SLIDERS = ['tracking','wear','dropout','headsw','jitter','gen','lumaBw','sharp','noise','level',
-                 'chromaBw','chromaDly','sat','dotcrawl','scan','mask','bloom','curve','vig','faults'];
+/* every slider in the panel, grouped as the service manual would group them */
+const GROUPS = [
+  ['Camera head', [
+    ['gain', 'Iris', 0, 3], ['lag', 'Target lag', 0, 1], ['sensorBloom', 'Blooming', 0, 1],
+    ['dark', 'Dark current', 0, 1], ['focus', 'Beam focus', 0, 4]
+  ]],
+  ['Record chain', [
+    ['preemph', 'Pre-emphasis', 0, 1], ['emphClip', 'Emph. clip', 0.02, 0.6],
+    ['deemph', 'De-emphasis', 0, 1], ['limiter', 'Limiter', 0, 1],
+    ['tapeNoise', 'Tape noise', 0, 1], ['fmNoise', 'FM noise', 0, 1],
+    ['contact', 'Head contact', 0.2, 1], ['azimuth', 'Azimuth reject', 0.3, 1]
+  ]],
+  ['Bandwidth', [
+    ['headLo', 'Head LF', 0, 1], ['headHi', 'Head gap', 0, 1],
+    ['lumaBW', 'Luma out BW', 0.05, 1], ['chromaBW', 'Chroma under BW', 0.05, 1],
+    ['encChromaLP', 'Encoder U/V', 1, 20], ['decodeBW', 'Decoder BW', 0.05, 1]
+  ]],
+  ['Transport', [
+    ['wow', 'Wow', 0, 1], ['flutter', 'Flutter', 0, 1],
+    ['jitterAmt', 'Line jitter', 0, 1], ['headSwitch', 'Head switch', 0, 1]
+  ]],
+  ['Receiver', [
+    ['comb', 'Comb filter', 0, 1], ['delayLine', 'PAL delay line', 0, 1],
+    ['flywheel', 'AFC flywheel', 0, 0.98], ['chromaGain', 'Colour', 0, 2],
+    ['hue', 'Hue', -0.25, 0.25]
+  ]],
+  ['Monitor', [
+    ['bright', 'Brightness', 0.2, 2], ['contrast', 'Contrast', 0.2, 2],
+    ['persist', 'Persistence', 0, 0.95], ['beam', 'Beam width', 0.35, 2],
+    ['scan', 'Scanlines', 0, 1], ['mask', 'Shadow mask', 0, 1],
+    ['bloom', 'Halation', 0, 1], ['curve', 'Curvature', 0, 0.6], ['vig', 'Vignette', 0, 1]
+  ]],
+  ['Behaviour', [ ['faults', 'Fault rate', 0, 1] ]]
+];
+
+function buildPanel(){
+  const body = $('#panelbody');
+
+  const mk = (tag, cls, txt) => {
+    const e = document.createElement(tag);
+    if(cls) e.className = cls;
+    if(txt !== undefined) e.textContent = txt;
+    return e;
+  };
+
+  // tape stock
+  body.appendChild(mk('div', 'grp', 'Tape stock'));
+  const pc = mk('div', 'chips');
+  for(const name of Object.keys(PRESETS)){
+    const b = mk('button', 'chip', name);
+    b.dataset.preset = name;
+    b.onclick = () => applyPreset(name);
+    pc.appendChild(b);
+  }
+  body.appendChild(pc);
+
+  // source + system
+  body.appendChild(mk('div', 'grp', 'Signal source'));
+  const sc = mk('div', 'chips');
+  for(const [k, label] of [['cam', 'Camera'], ['bars', 'Internal pattern']]){
+    const b = mk('button', 'chip', label);
+    b.dataset.src = k;
+    b.onclick = async () => {
+      if(k === 'cam'){ S.source = 'cam'; await startCamera(); }
+      else { stopCamera(); S.source = 'bars'; msg('INTERNAL PATTERN'); }
+      syncUI();
+    };
+    sc.appendChild(b);
+  }
+  body.appendChild(sc);
+
+  body.appendChild(mk('div', 'grp', 'Television system'));
+  const yc = mk('div', 'chips');
+  for(const k of ['PAL', 'NTSC']){
+    const b = mk('button', 'chip', SIG.SYSTEMS[k].name);
+    b.dataset.sysk = k;
+    b.onclick = () => { S.system = k; sys = CHAIN.setSystem(k); jitter = new Float32Array(sys.fieldLines); syncUI(); savePrefs(); msg('SYSTEM ' + k); };
+    yc.appendChild(b);
+  }
+  body.appendChild(yc);
+
+  // parameter groups
+  for(const [title, rows] of GROUPS){
+    body.appendChild(mk('div', 'grp', title));
+    for(const [key, label, lo, hi] of rows){
+      const row = mk('div', 'row');
+      row.appendChild(mk('label', null, label));
+      const inp = document.createElement('input');
+      inp.type = 'range'; inp.min = lo; inp.max = hi;
+      inp.step = (hi - lo) / 200;
+      inp.id = 'p_' + key;
+      const val = mk('span', 'val');
+      inp.addEventListener('input', () => {
+        P[key] = parseFloat(inp.value);
+        val.textContent = fmtVal(P[key]);
+      });
+      inp.addEventListener('change', savePrefs);
+      row.appendChild(inp); row.appendChild(val);
+      body.appendChild(row);
+    }
+  }
+
+  // faults
+  body.appendChild(mk('div', 'grp', 'Force a fault'));
+  const fc = mk('div', 'chips');
+  for(const k in FAULTS){
+    const b = mk('button', 'chip', FAULTS[k].label);
+    b.onclick = () => FAULTS[k].run();
+    fc.appendChild(b);
+  }
+  body.appendChild(fc);
+
+  // unit
+  body.appendChild(mk('div', 'grp', 'Unit'));
+  const uc = mk('div', 'chips');
+  const tOsd = mk('button', 'chip'); tOsd.id = 'tOsd';
+  tOsd.onclick = () => { S.osdOn = !S.osdOn; syncUI(); savePrefs(); };
+  const tAud = mk('button', 'chip'); tAud.id = 'tAudio';
+  tAud.onclick = () => {
+    S.audioOn = !S.audioOn; initAudio();
+    if(AC && AC.state === 'suspended') AC.resume();
+    audioLevel(); syncUI(); savePrefs();
+  };
+  const bReset = mk('button', 'chip', 'Reset all');
+  bReset.onclick = () => { applyPreset('SP PLAYED'); toast('Reset'); };
+  uc.appendChild(tOsd); uc.appendChild(tAud); uc.appendChild(bReset);
+  body.appendChild(uc);
+
+  const note = mk('div', 'note'); note.id = 'build';
+  body.appendChild(note);
+}
+
+const fmtVal = v => Math.abs(v) >= 10 ? v.toFixed(1) : v.toFixed(2);
 
 function syncUI(){
   $('#bRec').dataset.on = S.recording ? '1' : '0';
   $('#recdot').classList.toggle('on', S.recording);
   $('#railmode').textContent = S.recording ? 'RECORDING' : 'STANDBY';
-  $('#railtape').textContent = `${S.tapeName} ${S.speed}`;
-  $('#tOsd').textContent = 'OSD: ' + (S.osdOn ? 'ON' : 'OFF');
-  $('#tOsd').dataset.on = S.osdOn ? '1' : '0';
-  $('#tAudio').textContent = 'AUDIO: ' + (S.audioOn ? 'ON' : 'OFF');
-  $('#tAudio').dataset.on = S.audioOn ? '1' : '0';
-  $('#tRes').textContent = 'RES: ' + P.fieldLines;
-  $$('#sources .chip').forEach(c => c.dataset.on = (c.dataset.src === S.source) ? '1' : '0');
-  $$('#presets .chip').forEach(c => c.dataset.on = (c.textContent === S.preset) ? '1' : '0');
-  for(const k of SLIDERS){
-    const el = $('#p_' + k);
-    if(el && document.activeElement !== el){
-      el.value = P[k];
-      el.nextElementSibling.textContent = (+P[k]).toFixed(2);
+  $('#railsys').textContent = sys ? sys.name : '';
+  $('#bUv').dataset.on = S.ultraviolet > 0.5 ? '1' : '0';
+  const tO = $('#tOsd'), tA = $('#tAudio');
+  if(tO){ tO.textContent = 'OSD: ' + (S.osdOn ? 'ON' : 'OFF'); tO.dataset.on = S.osdOn ? '1' : '0'; }
+  if(tA){ tA.textContent = 'AUDIO: ' + (S.audioOn ? 'ON' : 'OFF'); tA.dataset.on = S.audioOn ? '1' : '0'; }
+  $$('[data-src]').forEach(c => c.dataset.on = (c.dataset.src === S.source) ? '1' : '0');
+  $$('[data-sysk]').forEach(c => c.dataset.on = (c.dataset.sysk === S.system) ? '1' : '0');
+  $$('[data-preset]').forEach(c => c.dataset.on = (c.dataset.preset === S.preset) ? '1' : '0');
+  for(const [, rows] of GROUPS){
+    for(const [key] of rows){
+      const el = $('#p_' + key);
+      if(el && document.activeElement !== el){
+        el.value = P[key];
+        el.nextElementSibling.textContent = fmtVal(P[key]);
+      }
     }
   }
+  const b = $('#build');
+  if(b) b.textContent = `build ${APP_VER} · ${sys ? sys.name : ''} · ${sys ? sys.spl : 0} samples/line @ ${sys ? (sys.fs/1e6).toFixed(3) : 0} MHz · ${S.fps.toFixed(0)} fields/s · ${S.fieldMs.toFixed(1)} ms/field`;
 }
 
 function tickRail(){
-  $('#railtc').textContent = OSD.fmtTC(S.recording ? S.tcSec : S.counter, 25);
+  $('#railtc').textContent = OSD.fmtTC(S.recording ? S.tcSec : S.counter, sys ? Math.round(sys.fps) : 25);
   requestAnimationFrame(tickRail);
 }
 
 function savePrefs(){
   try{
     localStorage.setItem('cat9', JSON.stringify({ P, preset: S.preset, osdOn: S.osdOn,
-      audioOn: S.audioOn, facing: S.facing, v: APP_VER }));
+      audioOn: S.audioOn, facing: S.facing, system: S.system, v: APP_VER }));
   } catch(e){}
 }
 function loadPrefs(){
   try{
     const raw = JSON.parse(localStorage.getItem('cat9') || 'null');
-    if(!raw) return;
+    if(!raw || raw.v !== APP_VER) return;       // parameters changed meaning between builds
     Object.assign(P, DEFAULTS, raw.P || {});
     S.preset = raw.preset || S.preset;
     S.osdOn = raw.osdOn !== false;
     S.audioOn = !!raw.audioOn;
     S.facing = raw.facing || S.facing;
+    S.system = raw.system || S.system;
   } catch(e){}
 }
 
@@ -854,107 +771,66 @@ function applyPreset(name){
   if(!pre) return;
   Object.assign(P, DEFAULTS, pre);
   S.preset = name;
-  S.speed = name.includes('EP') ? 'EP' : name.includes('DECAY') ? 'LP' : 'SP';
-  S.tapeName = name.includes('E-180') ? 'E-180' : name.includes('DUB') ? 'E-240' : 'E-180';
+  S.speed = name.includes('LP') ? 'LP' : name.includes('E-E') ? 'E-E' : 'SP';
   S.runtime = 0;
-  allocRaster();
+  S.wear = name.includes('NEW') ? 0.03 : name.includes('ARCHIVE') ? 0.45 :
+           name.includes('BAD') ? 0.65 : name.includes('E-E') ? 0 : 0.10;
   syncUI(); savePrefs();
   msg('TAPE: ' + name);
 }
 
 function bindUI(){
-  // transport
   $('#bRec').onclick = () => { initAudio(); toggleRecord(); };
   $('#bShot').onclick = grabStill;
   $('#bFlip').onclick = async () => {
     if(S.source !== 'cam'){ S.source = 'cam'; await startCamera(); syncUI(); return; }
     S.facing = S.facing === 'environment' ? 'user' : 'environment';
-    await startCamera();
-    savePrefs(); syncUI();
+    await startCamera(); savePrefs(); syncUI();
   };
-  $('#bTrack').onclick = () => {
-    S.showTracking = 3.5;
-    // auto-tracking sweep: hunts, overshoots, then settles — like the real thing
-    const t0 = performance.now(), from = P.tracking;
-    const step = () => {
-      const k = Math.min(1, (performance.now() - t0) / 1400);
-      P.tracking = from * (1 - k) + Math.sin(k * Math.PI * 3) * 0.45 * (1 - k);
-      syncUI();
-      if(k < 1) requestAnimationFrame(step); else { P.tracking = 0; syncUI(); savePrefs(); }
-    };
-    step();
-    msg('AUTO TRACKING');
+  $('#bUv').onclick = () => {
+    S.ultraviolet = S.ultraviolet > 0.5 ? 0 : 1;
+    msg(S.ultraviolet ? 'ULTRAVIEW ENGAGED' : 'ULTRAVIEW OFF');
+    syncUI();
   };
   $('#bMenu').onclick = () => { $('#panel').classList.add('open'); syncUI(); };
   $('#bClose').onclick = () => { $('#panel').classList.remove('open'); savePrefs(); };
 
-  // presets
-  const pc = $('#presets');
-  for(const name of Object.keys(PRESETS)){
-    const b = document.createElement('button');
-    b.className = 'chip'; b.textContent = name;
-    b.onclick = () => applyPreset(name);
-    pc.appendChild(b);
-  }
-
-  // sources
-  $$('#sources .chip').forEach(c => {
-    c.onclick = async () => {
-      if(c.dataset.src === 'cam'){ S.source = 'cam'; await startCamera(); }
-      else { stopCamera(); S.source = 'bars'; msg('TEST SIGNAL'); }
-      syncUI();
+  /* tracking is a real control on the machine, so it lives on the deck */
+  const tr = $('#trackKnob');
+  tr.addEventListener('input', () => {
+    S.tracking = parseFloat(tr.value);
+    S.showTracking = 2.5;
+  });
+  $('#bAutoTrack').onclick = () => {
+    S.showTracking = 3.5;
+    const t0 = performance.now(), from = S.tracking;
+    const step = () => {
+      const k = Math.min(1, (performance.now() - t0) / 1500);
+      S.tracking = from * (1 - k) + Math.sin(k * Math.PI * 3) * 0.4 * (1 - k);
+      tr.value = S.tracking;
+      if(k < 1) requestAnimationFrame(step);
+      else { S.tracking = 0; tr.value = 0; }
     };
-  });
-
-  // sliders
-  for(const k of SLIDERS){
-    const el = $('#p_' + k);
-    if(!el) continue;
-    el.addEventListener('input', () => {
-      P[k] = parseFloat(el.value);
-      el.nextElementSibling.textContent = P[k].toFixed(2);
-      if(k === 'tracking') S.showTracking = 2.5;
-    });
-    el.addEventListener('change', savePrefs);
-  }
-
-  // manual fault triggers
-  $$('#faultbtns .chip').forEach(c => {
-    c.onclick = () => { FAULTS[c.dataset.fault] && FAULTS[c.dataset.fault].run(); };
-  });
-
-  // toggles
-  $('#tOsd').onclick = () => { S.osdOn = !S.osdOn; syncUI(); savePrefs(); };
-  $('#tAudio').onclick = () => {
-    S.audioOn = !S.audioOn;
-    initAudio();
-    if(AC && AC.state === 'suspended') AC.resume();
-    audioLevel(); syncUI(); savePrefs();
+    step();
+    msg('AUTO TRACKING');
   };
-  $('#tRes').onclick = () => {
-    P.fieldLines = P.fieldLines === 240 ? 288 : P.fieldLines === 288 ? 480 : 240;
-    allocRaster(); syncUI(); savePrefs();
-  };
-  $('#bReset').onclick = () => { applyPreset('SP PLAYED'); toast('Reset'); };
 
-  $('#build').textContent = `CAT-9 build ${APP_VER} · raster ${procW}×${procH} · ${navigator.userAgent.slice(0, 60)}`;
+  buildPanel();
 }
 
-/* ---- boot sequence ---- */
 const BOOT_LINES = [
-  'CAT-9 PORTABLE VIDEO UNIT',
-  'ROM 4.02  (C) 1987 OKAMOTO ELECTRIC',
+  'C.A.T. MK9  COSMONAUT ASSISTANCE TOOL',
+  'ROM 4.02   OKAMOTO ELECTRIC / LUNAR OPS',
   '',
-  'SERVO ................. OK',
-  'HEAD DRUM ............. OK',
-  'CAPSTAN ............... OK',
-  'FM DEMOD .............. OK',
-  'COLOUR-UNDER .......... OK',
+  'CAPSTAN SERVO ......... OK',
+  'HEAD DRUM 25 REV/S .... OK',
+  'FM MODULATOR .......... OK',
+  'COLOUR UNDER 627 kHz .. OK',
+  'DELAY LINE 64 us ...... OK',
   'TAPE PATH ............. <b>CHECK</b>',
   '',
-  'INSERT CASSETTE'
+  'LOAD CASSETTE'
 ];
-
 function runBoot(){
   const el = $('#gatelog');
   el.innerHTML = '';
@@ -963,7 +839,7 @@ function runBoot(){
     if(i >= BOOT_LINES.length) return;
     el.innerHTML += BOOT_LINES[i] + '\n';
     i++;
-    setTimeout(step, 60 + Math.random() * 130);
+    setTimeout(step, 55 + Math.random() * 120);
   };
   step();
 }
@@ -974,13 +850,11 @@ async function powerOn(useCamera){
   initAudio();
   if(AC && AC.state === 'suspended') AC.resume();
   audioLevel();
-  if(useCamera){ await startCamera(); }
-  else { S.source = 'bars'; msg('TEST SIGNAL'); }
-  syncUI();
-  resize();
+  if(useCamera) await startCamera();
+  else { S.source = 'bars'; msg('INTERNAL PATTERN'); }
+  syncUI(); resize();
 }
 
-/* ---- iOS standalone viewport healer (grow-only, screen-dims truth) ---- */
 function healViewport(){
   const standalone = window.navigator.standalone === true ||
                      window.matchMedia('(display-mode: standalone)').matches;
@@ -988,32 +862,45 @@ function healViewport(){
   const portrait = window.matchMedia('(orientation: portrait)').matches;
   const sw = portrait ? screen.width : screen.height;
   const sh = portrait ? screen.height : screen.width;
-  const cur = document.documentElement.clientHeight;
-  const deficit = sh - cur;
+  const deficit = sh - document.documentElement.clientHeight;
   if(deficit > 8 && deficit < 140){
     document.body.style.height = sh + 'px';
     document.body.style.width = sw + 'px';
   }
 }
 
-/* ==================================================================
+/* ---------------------------------------------------------------------------
    START
-   ================================================================== */
+   --------------------------------------------------------------------------- */
 function main(){
   loadPrefs();
+  canvas = document.getElementById('gl');
+
   try{
-    initGL();
+    CHAIN.init(canvas);
+    sys = CHAIN.setSystem(S.system);
   } catch(e){
-    document.getElementById('gatelog').innerHTML =
-      'VIDEO PROCESSOR FAULT\n\n' + e.message + '\n\nThis unit needs WebGL2.';
+    $('#gatelog').innerHTML = 'VIDEO PROCESSOR FAULT\n\n' + e.message;
+    console.error(e);
     return;
   }
+
+  jitter = new Float32Array(sys.fieldLines);
+  camTex = CHAIN.makeCamTexture();
+
+  barsCanvas = document.createElement('canvas');
+  barsCanvas.width = 640; barsCanvas.height = 640;
+  barsCtx = barsCanvas.getContext('2d');
+
+  const [ow, oh] = CHAIN.osdSize;
+  OSD.init(ow, oh);
+
   resize();
   bindUI();
   runBoot();
   syncUI();
   tickRail();
-  requestAnimationFrame(frame);
+  requestAnimationFrame(loop);
 
   $('#bStart').onclick = () => powerOn(true);
   $('#bStartBars').onclick = () => powerOn(false);
@@ -1023,20 +910,22 @@ function main(){
   healViewport();
 
   document.addEventListener('visibilitychange', () => {
-    if(document.visibilityState === 'visible'){ last = performance.now() / 1000; resize(); }
+    if(document.visibilityState === 'visible'){ last = performance.now() / 1000; acc = 0; resize(); }
   });
-
-  // stop iOS from leaving the page panned after any focus event
   document.addEventListener('focusout', () => window.scrollTo(0, 0));
+
+  setInterval(() => { if($('#panel').classList.contains('open')) syncUI(); }, 700);
 
   if('serviceWorker' in navigator){
     navigator.serviceWorker.register('sw.js').catch(e => console.warn('sw', e));
   }
 
-  // debug handle
-  window.__cat = { S, P, PRESETS, FAULTS, gl, render, applyPreset, msg,
-                   info: () => ({ ver: APP_VER, procW, procH, canvas: [canvas.width, canvas.height],
-                                  booted: S.booted, source: S.source }) };
+  window.__cat = {
+    S, P, PRESETS, FAULTS, CHAIN, SIG, applyPreset, msg,
+    info: () => ({ ver: APP_VER, sys: sys.name, spl: sys.spl, lines: sys.fieldLines,
+                   fs: sys.fs, fps: +S.fps.toFixed(1), fieldMs: +S.fieldMs.toFixed(2),
+                   booted: S.booted, source: S.source, canvas: [canvas.width, canvas.height] })
+  };
 }
 
 if(document.readyState === 'loading') document.addEventListener('DOMContentLoaded', main);
