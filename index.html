@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="CAT-9">
+<meta name="theme-color" content="#0a0906">
+<meta name="format-detection" content="telephone=no">
+<title>CAT-9 PORTABLE VIDEO UNIT</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<style>
+:root{
+  --amber:#ffb23c;
+  --amber-dim:#8a5c1c;
+  --amber-glow:rgba(255,178,60,.55);
+  --red:#ff4a2f;
+  --chassis:#15130f;
+  --chassis-hi:#221f18;
+  --chassis-lo:#0a0906;
+  --line:#3a3226;
+  --ui-scale:1;
+}
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html{-webkit-text-size-adjust:100%;background:#000;overscroll-behavior:none}
+body{
+  position:fixed; inset:0;
+  overflow:hidden;
+  background:var(--chassis-lo);
+  color:var(--amber);
+  font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  font-size:calc(11px * var(--ui-scale));
+  letter-spacing:.06em;
+  -webkit-user-select:none; user-select:none;
+  -webkit-touch-callout:none;
+  touch-action:manipulation;
+}
+
+/* ---------- device chassis layout ---------- */
+#shell{
+  position:absolute; inset:0;
+  display:flex; flex-direction:column;
+  padding-top:env(safe-area-inset-top);
+  padding-bottom:env(safe-area-inset-bottom);
+  background:
+    radial-gradient(120% 80% at 50% -10%, #201d16 0%, #0a0906 70%),
+    var(--chassis-lo);
+}
+
+/* viewport = the CRT */
+#viewport{
+  position:relative;
+  flex:1 1 auto;
+  min-height:0;
+  margin:calc(8px * var(--ui-scale));
+  border-radius:calc(14px * var(--ui-scale));
+  background:#000;
+  overflow:hidden;
+  box-shadow:
+    inset 0 0 0 1px #2a2419,
+    inset 0 0 calc(30px * var(--ui-scale)) rgba(0,0,0,.9),
+    0 0 0 calc(3px * var(--ui-scale)) #100e0a,
+    0 0 0 calc(4px * var(--ui-scale)) #2c261a,
+    0 calc(6px * var(--ui-scale)) calc(24px * var(--ui-scale)) rgba(0,0,0,.8);
+}
+#gl{position:absolute; inset:0; width:100%; height:100%; display:block;}
+
+/* corner screws */
+.screw{position:absolute;width:calc(7px * var(--ui-scale));height:calc(7px * var(--ui-scale));border-radius:50%;
+  background:radial-gradient(circle at 35% 30%,#5a5140,#1a1710 70%);
+  box-shadow:inset 0 0 0 1px #0a0906; z-index:5; opacity:.8}
+.screw.tl{top:calc(6px * var(--ui-scale));left:calc(6px * var(--ui-scale))}
+.screw.tr{top:calc(6px * var(--ui-scale));right:calc(6px * var(--ui-scale))}
+.screw.bl{bottom:calc(6px * var(--ui-scale));left:calc(6px * var(--ui-scale))}
+.screw.br{bottom:calc(6px * var(--ui-scale));right:calc(6px * var(--ui-scale))}
+
+/* ---------- control deck ---------- */
+#deck{
+  flex:0 0 auto;
+  background:linear-gradient(#1c1913,#100e0a);
+  border-top:1px solid var(--line);
+  padding:calc(8px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(10px * var(--ui-scale));
+}
+#deckrail{
+  display:flex; align-items:center; justify-content:space-between;
+  font-size:calc(8.5px * var(--ui-scale)); color:var(--amber-dim);
+  text-transform:uppercase; letter-spacing:.18em;
+  padding-bottom:calc(7px * var(--ui-scale));
+}
+#deckrail .dot{display:inline-block;width:5px;height:5px;border-radius:50%;background:#3a3226;margin-right:5px;vertical-align:1px}
+#deckrail .dot.on{background:var(--red);box-shadow:0 0 6px var(--red)}
+
+#transport{display:flex; gap:calc(6px * var(--ui-scale));}
+.btn{
+  flex:1 1 0; min-width:0;
+  height:calc(46px * var(--ui-scale));
+  display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px;
+  background:linear-gradient(#2a251b,#171410);
+  color:var(--amber);
+  border:1px solid #3d3527;
+  border-radius:calc(5px * var(--ui-scale));
+  font:inherit; font-size:calc(8px * var(--ui-scale));
+  text-transform:uppercase; letter-spacing:.1em;
+  box-shadow:inset 0 1px 0 rgba(255,210,140,.10), 0 2px 0 #0a0906;
+  transition:transform .05s, background .12s, color .12s;
+}
+.btn .gly{font-size:calc(15px * var(--ui-scale));line-height:1;letter-spacing:0}
+.btn:active{transform:translateY(2px);box-shadow:inset 0 2px 4px rgba(0,0,0,.6)}
+.btn[data-on="1"]{background:linear-gradient(#4a3418,#2e2010);color:#ffd48a;border-color:#7a5a22;box-shadow:inset 0 0 12px rgba(255,178,60,.25),0 2px 0 #0a0906}
+.btn.rec[data-on="1"]{background:linear-gradient(#5a1a12,#33100b);color:#ff8f78;border-color:#8a2a1c;box-shadow:inset 0 0 14px rgba(255,74,47,.35),0 2px 0 #0a0906}
+.btn:disabled{opacity:.35}
+
+/* ---------- panel (settings) ---------- */
+#panel{
+  position:absolute; inset:0; z-index:40;
+  background:rgba(8,7,5,.97);
+  display:none; flex-direction:column;
+  padding-top:env(safe-area-inset-top);
+  padding-bottom:env(safe-area-inset-bottom);
+}
+#panel.open{display:flex}
+#panelhead{
+  flex:0 0 auto; display:flex; align-items:center; justify-content:space-between;
+  padding:calc(12px * var(--ui-scale)) calc(14px * var(--ui-scale));
+  border-bottom:1px solid var(--line);
+  text-transform:uppercase; letter-spacing:.2em; font-size:calc(10px * var(--ui-scale));
+}
+#panelbody{flex:1 1 auto; min-height:0; overflow-y:auto; -webkit-overflow-scrolling:touch;
+  padding:calc(10px * var(--ui-scale)) calc(14px * var(--ui-scale)) calc(40px * var(--ui-scale));}
+.grp{margin:calc(16px * var(--ui-scale)) 0 calc(6px * var(--ui-scale));
+  font-size:calc(8.5px * var(--ui-scale)); color:var(--amber-dim);
+  text-transform:uppercase; letter-spacing:.22em;
+  border-bottom:1px dashed #2e281d; padding-bottom:4px}
+.row{display:flex; align-items:center; gap:calc(10px * var(--ui-scale)); padding:calc(7px * var(--ui-scale)) 0}
+.row label{flex:0 0 calc(108px * var(--ui-scale)); font-size:calc(9.5px * var(--ui-scale)); text-transform:uppercase; letter-spacing:.08em; color:#c9954a}
+.row .val{flex:0 0 calc(38px * var(--ui-scale)); text-align:right; font-size:calc(9.5px * var(--ui-scale)); color:var(--amber)}
+input[type=range]{
+  flex:1 1 auto; min-width:0; -webkit-appearance:none; appearance:none;
+  height:calc(22px * var(--ui-scale)); background:transparent;
+}
+input[type=range]::-webkit-slider-runnable-track{height:2px;background:#3d3527}
+input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none; width:calc(16px * var(--ui-scale)); height:calc(16px * var(--ui-scale));
+  margin-top:calc(-7px * var(--ui-scale)); border-radius:2px;
+  background:linear-gradient(#ffc766,#a9701f); border:1px solid #6a4614;
+}
+.chips{display:flex; flex-wrap:wrap; gap:calc(6px * var(--ui-scale)); padding:calc(4px * var(--ui-scale)) 0 calc(2px * var(--ui-scale))}
+.chip{
+  padding:calc(8px * var(--ui-scale)) calc(11px * var(--ui-scale));
+  background:#191610; border:1px solid #3d3527; border-radius:3px;
+  color:#c9954a; font:inherit; font-size:calc(9px * var(--ui-scale));
+  text-transform:uppercase; letter-spacing:.1em;
+}
+.chip[data-on="1"]{background:#4a3418;color:#ffd48a;border-color:#7a5a22}
+.note{font-size:calc(8.5px * var(--ui-scale)); color:#6d5a3a; line-height:1.6; padding:calc(6px * var(--ui-scale)) 0}
+
+/* ---------- boot / gate ---------- */
+#gate{
+  position:absolute; inset:0; z-index:60;
+  background:#070604;
+  display:flex; flex-direction:column; align-items:center; justify-content:center;
+  gap:calc(18px * var(--ui-scale));
+  padding:calc(28px * var(--ui-scale));
+  text-align:center;
+}
+#gate.hidden{display:none}
+#gatelog{
+  width:100%; max-width:calc(340px * var(--ui-scale));
+  font-size:calc(9px * var(--ui-scale)); line-height:1.9; color:#8a5c1c;
+  text-align:left; white-space:pre-wrap; min-height:calc(150px * var(--ui-scale));
+}
+#gatelog b{color:var(--amber);font-weight:400}
+#gatebtns{display:flex;flex-direction:column;gap:calc(8px * var(--ui-scale));width:100%;max-width:calc(340px * var(--ui-scale))}
+.bigbtn{
+  padding:calc(15px * var(--ui-scale));
+  background:linear-gradient(#3a2a12,#1e1609);
+  border:1px solid #7a5a22; border-radius:calc(5px * var(--ui-scale));
+  color:#ffd48a; font:inherit; font-size:calc(11px * var(--ui-scale));
+  text-transform:uppercase; letter-spacing:.2em;
+}
+.bigbtn.ghost{background:#141109;border-color:#3d3527;color:#8a5c1c}
+
+/* Home-screen mode: iOS can report a bottom safe-area inset of 0 while the
+   home indicator is still drawn over the deck. Guarantee clearance. */
+@media (display-mode: standalone){
+  #deck{ padding-bottom:max(calc(24px * var(--ui-scale)), calc(10px * var(--ui-scale) + env(safe-area-inset-bottom))); }
+  #panelbody{ padding-bottom:max(calc(56px * var(--ui-scale)), calc(40px * var(--ui-scale) + env(safe-area-inset-bottom))); }
+}
+
+#toast{
+  position:absolute; left:50%; transform:translateX(-50%);
+  bottom:calc(14px * var(--ui-scale)); z-index:70;
+  background:rgba(10,9,6,.94); border:1px solid #7a5a22;
+  color:#ffd48a; padding:calc(9px * var(--ui-scale)) calc(14px * var(--ui-scale));
+  font-size:calc(9px * var(--ui-scale)); text-transform:uppercase; letter-spacing:.12em;
+  border-radius:3px; opacity:0; transition:opacity .25s; pointer-events:none; max-width:86%;
+  text-align:center;
+}
+#toast.show{opacity:1}
+</style>
+</head>
+<body>
+
+<div id="shell">
+  <div id="viewport">
+    <canvas id="gl"></canvas>
+    <div class="screw tl"></div><div class="screw tr"></div>
+    <div class="screw bl"></div><div class="screw br"></div>
+  </div>
+
+  <div id="deck">
+    <div id="deckrail">
+      <span><span class="dot" id="recdot"></span><span id="railmode">STANDBY</span></span>
+      <span id="railtc">00:00:00:00</span>
+      <span id="railtape">E-180 SP</span>
+    </div>
+    <div id="transport">
+      <button class="btn rec" id="bRec"><span class="gly">&#9679;</span><span>REC</span></button>
+      <button class="btn" id="bShot"><span class="gly">&#9635;</span><span>STILL</span></button>
+      <button class="btn" id="bFlip"><span class="gly">&#8646;</span><span>CAM</span></button>
+      <button class="btn" id="bTrack"><span class="gly">&#8942;</span><span>TRACK</span></button>
+      <button class="btn" id="bMenu"><span class="gly">&#9776;</span><span>MENU</span></button>
+    </div>
+  </div>
+</div>
+
+<div id="panel">
+  <div id="panelhead">
+    <span>CAT-9 &middot; SERVICE MENU</span>
+    <button class="chip" id="bClose">CLOSE</button>
+  </div>
+  <div id="panelbody">
+    <div class="grp">Tape stock</div>
+    <div class="chips" id="presets"></div>
+
+    <div class="grp">Signal source</div>
+    <div class="chips" id="sources">
+      <button class="chip" data-src="cam">Camera</button>
+      <button class="chip" data-src="bars">Test bars</button>
+    </div>
+
+    <div class="grp">Head &amp; transport</div>
+    <div class="row"><label>Tracking</label><input type="range" id="p_tracking" min="-1" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Tape wear</label><input type="range" id="p_wear" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Dropouts</label><input type="range" id="p_dropout" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Head switch</label><input type="range" id="p_headsw" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Time base</label><input type="range" id="p_jitter" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Generations</label><input type="range" id="p_gen" min="0" max="1" step="0.01"><span class="val"></span></div>
+
+    <div class="grp">Luma / FM chain</div>
+    <div class="row"><label>Luma BW</label><input type="range" id="p_lumaBw" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Sharpness</label><input type="range" id="p_sharp" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>FM noise</label><input type="range" id="p_noise" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Video level</label><input type="range" id="p_level" min="0" max="1" step="0.01"><span class="val"></span></div>
+
+    <div class="grp">Chroma (colour-under)</div>
+    <div class="row"><label>Chroma BW</label><input type="range" id="p_chromaBw" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Chroma delay</label><input type="range" id="p_chromaDly" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Saturation</label><input type="range" id="p_sat" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Dot crawl</label><input type="range" id="p_dotcrawl" min="0" max="1" step="0.01"><span class="val"></span></div>
+
+    <div class="grp">Monitor</div>
+    <div class="row"><label>Scanlines</label><input type="range" id="p_scan" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Aperture</label><input type="range" id="p_mask" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Bloom</label><input type="range" id="p_bloom" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Curvature</label><input type="range" id="p_curve" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>Vignette</label><input type="range" id="p_vig" min="0" max="1" step="0.01"><span class="val"></span></div>
+
+    <div class="grp">Faults</div>
+    <div class="row"><label>Fault rate</label><input type="range" id="p_faults" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="chips" id="faultbtns">
+      <button class="chip" data-fault="tracking">Force tracking</button>
+      <button class="chip" data-fault="roll">Force roll</button>
+      <button class="chip" data-fault="chroma">Chroma loss</button>
+      <button class="chip" data-fault="clog">Head clog</button>
+      <button class="chip" data-fault="stutter">Tape stutter</button>
+      <button class="chip" data-fault="crease">Tape crease</button>
+    </div>
+
+    <div class="grp">Unit</div>
+    <div class="chips">
+      <button class="chip" id="tOsd">OSD: ON</button>
+      <button class="chip" id="tAudio">AUDIO: OFF</button>
+      <button class="chip" id="tRes">RES: 480</button>
+      <button class="chip" id="bReset">Reset all</button>
+    </div>
+    <div class="note" id="build"></div>
+  </div>
+</div>
+
+<div id="gate">
+  <div id="gatelog"></div>
+  <div id="gatebtns">
+    <button class="bigbtn" id="bStart">Insert tape &amp; power on</button>
+    <button class="bigbtn ghost" id="bStartBars">Run on test bars</button>
+  </div>
+</div>
+
+<div id="toast"></div>
+
+<video id="vid" playsinline muted autoplay style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;left:-10px"></video>
+
+<script src="shaders.js"></script>
+<script src="osd.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
