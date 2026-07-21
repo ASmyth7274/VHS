@@ -1,11 +1,12 @@
 /* CAT-9 service worker — network-first so the phone never runs a stale build,
    with a full offline fallback once the unit has been loaded at least once. */
-const CACHE = 'cat9-v1.0.6';
+const CACHE = 'cat9-v2.2.0';
 const ASSETS = [
   './',
   './index.html',
   './app.js',
-  './shaders.js',
+  './signal.js',
+  './chain.js',
   './osd.js',
   './manifest.webmanifest',
   './icons/icon-180.png',
